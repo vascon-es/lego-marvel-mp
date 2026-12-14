@@ -110,7 +110,7 @@ bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
                                      PROCESS_VM_WRITE | PROCESS_VM_READ,
                                  FALSE, pid);
     if (!process) {
-        *error = L"Não foi possível abrir o processo do jogo. Verifique se launcher e jogo têm o mesmo nível de permissão. (" +
+        *error = L"Could not open the game process. Make sure the launcher and the game run with the same permission level. (" +
                  std::to_wstring(GetLastError()) + L")";
         return false;
     }
@@ -119,7 +119,7 @@ bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
     const std::wstring module_name = LocalModuleNameContaining(local_load_library);
     const std::uintptr_t remote_base = RemoteModuleBase(pid, module_name);
     if (!local_load_library || module_name.empty() || !remote_base) {
-        *error = L"Não foi possível localizar LoadLibraryW no processo do jogo.";
+        *error = L"Could not find LoadLibraryW in the game process.";
         CloseHandle(process);
         return false;
     }
@@ -132,13 +132,13 @@ bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
     const SIZE_T bytes = (dll_path.size() + 1) * sizeof(wchar_t);
     void* remote_path = VirtualAllocEx(process, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!remote_path) {
-        *error = L"Não foi possível reservar memória no processo do jogo. (" + std::to_wstring(GetLastError()) + L")";
+        *error = L"Could not allocate memory in the game process. (" + std::to_wstring(GetLastError()) + L")";
         CloseHandle(process);
         return false;
     }
     SIZE_T written = 0;
     if (!WriteProcessMemory(process, remote_path, dll_path.c_str(), bytes, &written) || written != bytes) {
-        *error = L"Não foi possível copiar o caminho da DLL para o jogo. (" + std::to_wstring(GetLastError()) + L")";
+        *error = L"Could not copy the DLL path into the game. (" + std::to_wstring(GetLastError()) + L")";
         VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
         CloseHandle(process);
         return false;
@@ -146,7 +146,7 @@ bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
 
     HANDLE thread = CreateRemoteThread(process, nullptr, 0, remote_load_library, remote_path, 0, nullptr);
     if (!thread) {
-        *error = L"Não foi possível iniciar a DLL no processo do jogo. (" + std::to_wstring(GetLastError()) + L")";
+        *error = L"Could not start the DLL in the game process. (" + std::to_wstring(GetLastError()) + L")";
         VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
         CloseHandle(process);
         return false;
@@ -154,7 +154,7 @@ bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
     const DWORD wait = WaitForSingleObject(thread, 15000);
     DWORD loaded = 0;
     if (wait != WAIT_OBJECT_0 || !GetExitCodeThread(thread, &loaded) || !loaded) {
-        *error = L"A DLL não inicializou. Verifique marvel_mp.log na pasta do launcher.";
+        *error = L"The DLL did not initialize. Check marvel_mp.log in the launcher folder.";
         CloseHandle(thread);
         VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
         CloseHandle(process);
@@ -253,7 +253,7 @@ void Layout(Page page) {
     Show(kCreate, home); Show(kJoin, home);
     const std::wstring last = ReadIni(L"Room", L"");
     Show(kContinue, home && !last.empty());
-    if (!last.empty()) SetText(kContinue, L"Continuar na última sala:  " + last);
+    if (!last.empty()) SetText(kContinue, L"Continue in the last room:  " + last);
     Show(kLabelBig, create); Show(kCopy, create); Show(kHostPassword, create);
     Show(kLabelCode, join); Show(kCode, join);
     Show(kLabelPass, create || join); Show(kPassword, join);
@@ -262,19 +262,19 @@ void Layout(Page page) {
     Show(kLabelStatus, running || create || join);
     Show(kLabelHint, true);
     if (home) {
-        SetText(kLabelSub, L"Jogue com até 16 amigos online. Cada um joga o seu jogo e vê os outros no mapa.");
-        SetText(kLabelHint, L"Dentro do jogo: F1 abre o menu da sala (jogadores, código, P2P, chat).");
+        SetText(kLabelSub, L"Play with up to 16 friends online. Everyone plays their own game and sees the others in the world.");
+        SetText(kLabelHint, L"In game: F1 opens the room menu (players, code, P2P, chat).");
     } else if (create) {
-        SetText(kLabelSub, L"Sua sala está pronta. Mande este código para os seus amigos:");
+        SetText(kLabelSub, L"Your room is ready. Send this code to your friends:");
         SetText(kLabelBig, g_room_code);
-        SetText(kPlay, L"Jogar");
+        SetText(kPlay, L"Play");
         SetText(kLabelStatus, L"");
-        SetText(kLabelHint, L"Seus amigos abrem o launcher, clicam em \"Entrar numa sala\" e digitam o código.");
+        SetText(kLabelHint, L"Your friends open the launcher, click \"Join a room\" and type the code.");
     } else if (join) {
-        SetText(kLabelSub, L"Digite o código que o seu amigo mandou:");
-        SetText(kPlay, L"Entrar e jogar");
+        SetText(kLabelSub, L"Type the code your friend sent you:");
+        SetText(kPlay, L"Join and play");
         SetText(kLabelStatus, L"");
-        SetText(kLabelHint, L"A senha só é preciso se quem criou a sala colocou uma.");
+        SetText(kLabelHint, L"A password is only needed if the room creator set one.");
         SetFocus(GetDlgItem(g_main, kCode));
     }
     InvalidateRect(g_main, nullptr, TRUE);
@@ -302,7 +302,7 @@ DWORD WINAPI LaunchThread(void* param) {
     auto status = [](const wchar_t* text) { SendMessageW(GetDlgItem(g_main, kLabelStatus), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text)); };
     DWORD pid = FindGameProcess();
     if (!pid) {
-        status(L"Abrindo o jogo pela Steam...");
+        status(L"Starting the game through Steam...");
         const HINSTANCE opened = ShellExecuteW(nullptr, L"open", kSteamUri, nullptr, nullptr, SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(opened) <= 32) {
             PostMessageW(g_main, kDoneMessage, 3, 0);
@@ -315,7 +315,7 @@ DWORD WINAPI LaunchThread(void* param) {
         PostMessageW(g_main, kDoneMessage, 4, 0);
         return 0;
     }
-    status(L"Esperando o jogo carregar...");
+    status(L"Waiting for the game to load...");
     // The process shows up before Windows finishes loading the game: retry until injection works.
     std::wstring error;
     bool injected = false;
@@ -327,7 +327,7 @@ DWORD WINAPI LaunchThread(void* param) {
         injected = Inject(pid, launch->dll, &error);
         if (!injected) Sleep(GameHasWindow(pid) ? 1000 : 150);
     }
-    if (!injected && error.empty()) error = L"O jogo fechou ou não terminou de abrir. Tente de novo.";
+    if (!injected && error.empty()) error = L"The game closed or did not finish starting. Try again.";
     if (!injected) {
         static std::wstring last_error;
         last_error = error;
@@ -340,14 +340,14 @@ DWORD WINAPI LaunchThread(void* param) {
 
 void Play(const std::wstring& room, const std::wstring& password) {
     std::wstring nick = Trim(Text(kNick));
-    if (nick.empty()) nick = L"Jogador";
+    if (nick.empty()) nick = L"Player";
     WriteIni(L"Name", nick);
     WriteIni(L"Room", room);
     WriteIni(L"Password", password);
     // DLL already in the game: it switches room by itself when the ini changes.
     Layout(kRunning);
-    SetText(kLabelSub, L"Sala " + room + (password.empty() ? L"" : L" (com senha)") + L"  -  nick " + nick);
-    SetText(kLabelStatus, L"Preparando...");
+    SetText(kLabelSub, L"Room " + room + (password.empty() ? L"" : L" (with password)") + L"  -  nick " + nick);
+    SetText(kLabelStatus, L"Getting ready...");
     EnableWindow(GetDlgItem(g_main, kPlay), FALSE);
     HANDLE thread = CreateThread(nullptr, 0, LaunchThread, new Launch{g_dll}, 0, nullptr);
     if (thread) CloseHandle(thread);
@@ -406,24 +406,24 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
         Make(L"STATIC", L"LEGO Marvel Multiplayer", SS_LEFT, 28, 22, W - 56, 40, kLabelTitle, g_font_title);
         Make(L"STATIC", L"", SS_LEFT, 28, 66, W - 56, 40, kLabelSub, g_font);
         // home
-        Make(L"STATIC", L"Seu nick:", SS_LEFT, 28, 118, 120, 22, kLabelNick, g_font);
+        Make(L"STATIC", L"Your nick:", SS_LEFT, 28, 118, 120, 22, kLabelNick, g_font);
         HWND nick = Make(L"EDIT", ReadIni(L"Name", L"").c_str(), ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, 140, 114, W - 168, 28, kNick, g_font);
         SendMessageW(nick, EM_SETLIMITTEXT, 24, 0);
-        MakeButton(L"Criar sala", 28, 162, W - 56, 54, kCreate);
-        MakeButton(L"Entrar numa sala", 28, 226, W - 56, 54, kJoin);
-        MakeButton(L"Continuar na última sala", 28, 290, W - 56, 40, kContinue);
+        MakeButton(L"Create room", 28, 162, W - 56, 54, kCreate);
+        MakeButton(L"Join a room", 28, 226, W - 56, 54, kJoin);
+        MakeButton(L"Continue in the last room", 28, 290, W - 56, 40, kContinue);
         // create
         Make(L"STATIC", L"", SS_CENTER, 28, 110, W - 56, 70, kLabelBig, g_font_code);
-        MakeButton(L"Copiar código", 180, 184, W - 360, 34, kCopy);
-        Make(L"STATIC", L"Senha (opcional):", SS_LEFT, 28, 238, 150, 22, kLabelPass, g_font);
+        MakeButton(L"Copy code", 180, 184, W - 360, 34, kCopy);
+        Make(L"STATIC", L"Password (optional):", SS_LEFT, 28, 238, 150, 22, kLabelPass, g_font);
         Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP | WS_BORDER, 180, 234, W - 208, 28, kHostPassword, g_font);
         // join
-        Make(L"STATIC", L"Código:", SS_LEFT, 28, 128, 120, 22, kLabelCode, g_font);
+        Make(L"STATIC", L"Code:", SS_LEFT, 28, 128, 120, 22, kLabelCode, g_font);
         HWND code = Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_UPPERCASE | WS_TABSTOP | WS_BORDER, 180, 118, W - 208, 40, kCode, g_font_code);
         SendMessageW(code, EM_SETLIMITTEXT, 32, 0);
         Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP | WS_BORDER, 180, 234, W - 208, 28, kPassword, g_font);
-        MakeButton(L"Jogar", 28, 282, W - 56, 54, kPlay);
-        MakeButton(L"Voltar", 28, 344, 120, 32, kBack);
+        MakeButton(L"Play", 28, 282, W - 56, 54, kPlay);
+        MakeButton(L"Back", 28, 344, 120, 32, kBack);
         Make(L"STATIC", L"", SS_LEFT, 160, 350, W - 188, 24, kLabelStatus, g_font_bold);
         Make(L"STATIC", L"", SS_LEFT, 28, 392, W - 56, 40, kLabelHint, g_font);
         Layout(kHome);
@@ -466,7 +466,7 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
         case kBack: Layout(kHome); break;
         case kCopy:
             CopyToClipboard(g_room_code);
-            SetText(kLabelStatus, L"Código copiado!");
+            SetText(kLabelStatus, L"Code copied!");
             break;
         case kPlay:
             if (g_page == kCreatePage) {
@@ -474,7 +474,7 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
             } else {
                 std::wstring code = Upper(Trim(Text(kCode)));
                 if (code.empty()) {
-                    SetText(kLabelStatus, L"Digite o código da sala.");
+                    SetText(kLabelStatus, L"Type the room code.");
                     break;
                 }
                 Play(code, Trim(Text(kPassword)));
@@ -484,12 +484,12 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
     case kDoneMessage:
         if (wparam == 0) {
-            SetText(kLabelStatus, L"Pronto! Multiplayer ativo. Aperte F1 dentro do jogo.");
-            SetText(kLabelHint, L"Esta janela fecha sozinha. Se o jogo já estava aberto em outra sala, troque pelo F1.");
+            SetText(kLabelStatus, L"Done! Multiplayer is on. Press F1 in game.");
+            SetText(kLabelHint, L"This window closes by itself. If the game was already in another room, it switches automatically.");
             SetTimer(window, 1, 6000, nullptr);
         } else {
-            const wchar_t* text = wparam == 3   ? L"Não consegui abrir o jogo pela Steam. Abra o jogo e clique de novo."
-                                  : wparam == 4 ? L"O jogo não abriu em 2 minutos. Abra pela Steam e clique de novo."
+            const wchar_t* text = wparam == 3   ? L"Could not start the game through Steam. Open the game and click again."
+                                  : wparam == 4 ? L"The game did not start within 2 minutes. Open it through Steam and click again."
                                                 : reinterpret_cast<const wchar_t*>(lparam);
             MessageBoxW(window, text, kTitle, MB_OK | MB_ICONERROR);
             Layout(kHome);
@@ -515,7 +515,7 @@ HFONT MakeFont(int height, int weight, const wchar_t* face = L"Segoe UI") {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const std::wstring exe_path = CurrentModulePath();
     if (exe_path.empty()) {
-        ShowError(L"Não foi possível identificar a pasta do launcher.");
+        ShowError(L"Could not find the launcher folder.");
         return 1;
     }
     g_dir = DirectoryOf(exe_path);
@@ -523,7 +523,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     g_ini = g_dir + L"marvel_mp.ini";
     const DWORD attributes = GetFileAttributesW(g_dll.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        ShowError(L"marvel_mp.dll não foi encontrada ao lado do launcher. Extraia o mod completo na mesma pasta.");
+        ShowError(L"marvel_mp.dll was not found next to the launcher. Extract the whole mod into the same folder.");
         return 2;
     }
     SetProcessDPIAware();

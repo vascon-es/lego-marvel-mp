@@ -2,13 +2,12 @@ LEGO Marvel Super Heroes Multiplayer
 
 HOW TO PLAY (plug and play)
 Open MarvelMPLauncher.exe, type your nickname and choose:
-- "Criar sala" (create room): the launcher generates a code (e.g. RMPGFH). Click "Copiar codigo"
-  (copy code), send it to your friends and click "Jogar" (play). You can set a password if you want.
-- "Entrar numa sala" (join a room): type the code your friend sent and click "Entrar e jogar".
-- "Continuar na ultima sala" (continue): goes back to the room you used last time.
+- "Create room": the launcher generates a code (e.g. RMPGFH). Click "Copy code", send it to your
+  friends and click "Play". You can set a password if you want.
+- "Join a room": type the code your friend sent and click "Join and play".
+- "Continue in the last room": goes back to the room you used last time.
 The launcher starts the game through Steam and turns the multiplayer on by itself. If the game is
 already running, it switches rooms right away. In game, F1 opens the room menu.
-(The launcher and the in-game menu are in Portuguese for now.)
 
 WHAT YOU GET
 Up to 16 players per room. The other players appear in your world as extra characters created by

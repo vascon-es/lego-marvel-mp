@@ -982,7 +982,7 @@ void SendChat(const std::string& text) {
 
 void LocalNotice(const std::string& text) {
     std::lock_guard lock(g_mutex);
-    AddChat(0, "SALA", CleanChat(text), false);
+    AddChat(0, "ROOM", CleanChat(text), false);
 }
 
 std::vector<ChatLine> Chat() {

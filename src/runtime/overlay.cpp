@@ -271,44 +271,44 @@ void KeyDown(WPARAM key) {
         break;
     case VK_RETURN:
         if (g_ui.field <= kPassword) {
-            if (g_ui.edit[kRoom].empty()) { Notice("Digite o nome da sala."); break; }
+            if (g_ui.edit[kRoom].empty()) { Notice("Type the room name."); break; }
             g_ui.apply = true;
-            Notice("Entrando na sala " + g_ui.edit[kRoom] + "...");
+            Notice("Joining room " + g_ui.edit[kRoom] + "...");
         } else if (g_ui.field == kChat) {
             if (!g_ui.edit[kChat].empty()) mp_net::SendChat(g_ui.edit[kChat]);
             g_ui.edit[kChat].clear();
         } else if (g_ui.sel >= 0 && g_ui.sel < static_cast<int>(g_menu_ids.size())) {
             mp_net::PingPeer(g_menu_ids[g_ui.sel]);
-            Notice("Medindo o ping...");
+            Notice("Measuring ping...");
         }
         break;
     case VK_F2:
         mp_net::SetP2P(!mp_net::P2PEnabled());
-        Notice(mp_net::P2PEnabled() ? "P2P ligado." : "P2P desligado (tudo pelo servidor).");
+        Notice(mp_net::P2PEnabled() ? "P2P on." : "P2P off (everything through the server).");
         break;
     case VK_F3:
         if (mp_net::OwnerId() != 0 && mp_net::OwnerId() == mp_net::SelfId()) {
             mp_net::SetRoomLocked(!mp_net::RoomLocked());
-            Notice(mp_net::RoomLocked() ? "Sala trancada: ninguém novo entra." : "Sala destrancada.");
+            Notice(mp_net::RoomLocked() ? "Room locked: nobody new can join." : "Room unlocked.");
         } else {
-            Notice("Só o dono da sala pode trancar.");
+            Notice("Only the room owner can lock it.");
         }
         break;
     case VK_DELETE:
         if (g_ui.field == kPlayers && g_ui.sel >= 0 && g_ui.sel < static_cast<int>(g_menu_ids.size())) {
             if (mp_net::OwnerId() == mp_net::SelfId()) {
                 mp_net::Kick(g_menu_ids[g_ui.sel]);
-                Notice("Jogador expulso.");
+                Notice("Player kicked.");
             } else {
-                Notice("Só o dono da sala pode expulsar.");
+                Notice("Only the room owner can kick.");
             }
         }
         break;
     case VK_F5: {
         std::string invite = mp_net::RoomCode();
-        if (!mp_net::RoomPassword().empty()) invite += " (senha: " + mp_net::RoomPassword() + ")";
+        if (!mp_net::RoomPassword().empty()) invite += " (password: " + mp_net::RoomPassword() + ")";
         g_pending_copy = invite;
-        Notice("Código copiado: " + invite);
+        Notice("Code copied: " + invite);
         break;
     }
     default: break;
@@ -492,13 +492,23 @@ void SetupStates(IDirect3DDevice9* device) {
     device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 }
 
+// Server refusal codes are Portuguese words in the protocol; show them in English.
+std::string RefusedText(const std::string& code) {
+    if (code == "senha") return "wrong password";
+    if (code == "trancada") return "the room is locked";
+    if (code == "expulso") return "you were kicked from this room";
+    if (code == "versao") return "different mod version";
+    if (code == "cheia") return "the room is full (16 players)";
+    return code;
+}
+
 const char* NatText(mp_net::Nat nat) {
     switch (nat) {
-    case mp_net::Nat::kTesting: return "testando...";
-    case mp_net::Nat::kOpen: return "aberto (P2P deve funcionar)";
-    case mp_net::Nat::kSymmetric: return "simétrico (P2P difícil, usa o servidor)";
-    case mp_net::Nat::kBlocked: return "UDP bloqueado (usa o servidor)";
-    default: return "sem UDP";
+    case mp_net::Nat::kTesting: return "testing...";
+    case mp_net::Nat::kOpen: return "open (P2P should work)";
+    case mp_net::Nat::kSymmetric: return "symmetric (P2P unlikely, uses the server)";
+    case mp_net::Nat::kBlocked: return "UDP blocked (uses the server)";
+    default: return "no UDP";
     }
 }
 
@@ -520,7 +530,7 @@ void DrawTags(IDirect3DDevice9* device, int width, int height) {
         if (std::fabs(sx) > 1.1f || std::fabs(sy) > 1.1f) continue;
         const int x = static_cast<int>((sx * 0.5f + 0.5f) * width);
         const int y = static_cast<int>((0.5f - sy * 0.5f) * height);
-        const std::wstring name = Wide(tag.name.empty() ? "Jogador" : tag.name);
+        const std::wstring name = Wide(tag.name.empty() ? "Player" : tag.name);
         const int w = TextWidth(g_font_tag, name);
         Box(device, static_cast<float>(x - w / 2 - 8), static_cast<float>(y - 30), static_cast<float>(w + 16), 28.0f,
             0x99000000);
@@ -589,24 +599,24 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     char buf[256];
     const std::string refused = mp_net::RefusedCode();
     if (!refused.empty()) {
-        line("Recusado pelo servidor: " + refused, 0xFFFF7070);
+        line("Refused by the server: " + RefusedText(refused), 0xFFFF7070);
     } else if (info.connected) {
-        std::snprintf(buf, sizeof(buf), "Conectado ao servidor  |  ping %d ms", info.server_rtt_ms);
+        std::snprintf(buf, sizeof(buf), "Connected to the server  |  ping %d ms", info.server_rtt_ms);
         line(buf, 0xFF80FF80);
     } else {
-        line("Conectando ao servidor... (o servidor grátis pode levar até 1 minuto para acordar)", 0xFFFFD060);
+        line("Connecting to the server... (the free server can take up to 1 minute to wake up)", 0xFFFFD060);
     }
-    std::snprintf(buf, sizeof(buf), "Código da sala: %s   %s   %s", mp_net::RoomCode().c_str(),
-                  mp_net::RoomPassword().empty() ? "(sem senha)" : "(com senha)",
-                  mp_net::RoomLocked() ? "[TRANCADA]" : "");
+    std::snprintf(buf, sizeof(buf), "Room code: %s   %s   %s", mp_net::RoomCode().c_str(),
+                  mp_net::RoomPassword().empty() ? "(no password)" : "(password)",
+                  mp_net::RoomLocked() ? "[LOCKED]" : "");
     line(buf, 0xFFFFE14D);
-    std::snprintf(buf, sizeof(buf), "P2P: %s  |  NAT: %s  |  diretos %d/%d", info.p2p_on ? "ligado" : "desligado",
+    std::snprintf(buf, sizeof(buf), "P2P: %s  |  NAT: %s  |  direct %d/%d", info.p2p_on ? "on" : "off",
                   NatText(info.nat), info.direct, info.peers);
     line(buf);
     y += 6;
 
     // editable fields
-    const char* labels[4] = {"Sala", "Nick", "Senha", "Chat"};
+    const char* labels[4] = {"Room", "Nick", "Pass", "Chat"};
     for (int f = 0; f < 4; ++f) {
         const bool active = ui.field == f;
         Box(device, static_cast<float>(x - 6), static_cast<float>(y - 2), static_cast<float>(panel_w - 24), 26,
@@ -620,10 +630,10 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     y += 6;
 
     // players
-    std::snprintf(buf, sizeof(buf), "Jogadores (%d/16):", static_cast<int>(peers.size()) + 1);
+    std::snprintf(buf, sizeof(buf), "Players (%d/16):", static_cast<int>(peers.size()) + 1);
     line(buf, 0xFFFFE14D);
     std::vector<int> ids;
-    line("  " + mp_net::SelfName() + " (você)" + (owner == self && self ? "  [dono]" : ""), 0xFFB0E0FF);
+    line("  " + mp_net::SelfName() + " (you)" + (owner == self && self ? "  [owner]" : ""), 0xFFB0E0FF);
     for (const auto& peer : peers) {
         std::string character, level;
         for (const auto& r : remote) {
@@ -636,16 +646,16 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
         if (colon != std::string::npos) level = level.substr(colon + 1);
         const auto ping = mp_net::LastPing(peer.id);
         std::string ping_text;
-        if (ping.valid && ping.pending) ping_text = "  medindo...";
+        if (ping.valid && ping.pending) ping_text = "  measuring...";
         else if (ping.valid) {
             std::snprintf(buf, sizeof(buf), "  ping %d ms%s", ping.direct_ms >= 0 ? ping.direct_ms : ping.server_ms,
-                          ping.direct_ms >= 0 ? " direto" : " servidor");
+                          ping.direct_ms >= 0 ? " direct" : " server");
             ping_text = buf;
         }
         const bool selected = ui.field == kPlayers && ui.sel == static_cast<int>(ids.size());
         std::snprintf(buf, sizeof(buf), "%s %s  -  %s  -  %s  -  %s%s%s", selected ? ">" : " ", peer.name.c_str(),
-                      character.empty() ? "?" : character.c_str(), level.empty() ? "fora de fase" : level.c_str(),
-                      peer.direct ? "P2P" : "servidor", ping_text.c_str(), peer.id == owner ? "  [dono]" : "");
+                      character.empty() ? "?" : character.c_str(), level.empty() ? "not in a level" : level.c_str(),
+                      peer.direct ? "P2P" : "server", ping_text.c_str(), peer.id == owner ? "  [owner]" : "");
         if (y < y0 + panel_h - 170) line(buf, selected ? 0xFFFFFFFF : 0xFFD0D0D0);
         ids.push_back(peer.id);
     }
@@ -666,8 +676,8 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     y = y0 + panel_h - 78;
     if (now < ui.notice_until) line(ui.notice, 0xFF80FF80);
     y = y0 + panel_h - 52;
-    line("Tab/setas: campo  |  Enter: entrar na sala / mandar chat / medir ping  |  Esc: fechar", 0xFF9AA4B8);
-    line("F2: P2P liga/desliga  |  F3: trancar sala (dono)  |  Del: expulsar (dono)  |  F5: copiar convite", 0xFF9AA4B8);
+    line("Tab/arrows: field  |  Enter: join room / send chat / measure ping  |  Esc: close", 0xFF9AA4B8);
+    line("F2: toggle P2P  |  F3: lock room (owner)  |  Del: kick (owner)  |  F5: copy invite", 0xFF9AA4B8);
 }
 
 void HookWindow(IDirect3DDevice9* device, HWND hint) {
@@ -704,7 +714,7 @@ void FrameImpl(IDirect3DDevice9* device, HWND hint) {
     if (!greeted) {
         greeted = true;
         std::lock_guard lock(g_mutex);
-        Notice("Multiplayer ativo na sala " + mp_net::RoomCode() + "  -  aperte F1 para ver a sala");
+        Notice("Multiplayer on in room " + mp_net::RoomCode() + "  -  press F1 to see the room");
         g_ui.notice_until = GetTickCount64() + 10000;
     }
     if (!MakeFonts(device)) { g_draw_fail = "fonte"; return; }

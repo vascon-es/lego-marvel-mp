@@ -15,7 +15,7 @@ your world as extra characters ("ghosts") that move, jump and fight in real time
 3. The launcher starts the game through Steam and turns the multiplayer on by itself. If the game is already
    running, it switches rooms immediately.
 
-The launcher, the in-game menu and the log are currently in Portuguese.
+The log file (`marvel_mp.log`) is still in Portuguese.
 
 ## In-game F1 menu
 

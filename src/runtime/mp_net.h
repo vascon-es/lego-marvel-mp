@@ -71,7 +71,7 @@ struct ChatLine {
     bool self = false;
 };
 void SendChat(const std::string& text);   // goes through the room (old versions ignore it)
-void LocalNotice(const std::string& text); // notice only in this game, in the chat (name "SALA")
+void LocalNotice(const std::string& text); // notice only in this game, in the chat (name "ROOM")
 std::vector<ChatLine> Chat();             // last 60 messages
 unsigned ChatSeq();                       // grows with each new message (for the on-screen notice)
 struct PingResult {
