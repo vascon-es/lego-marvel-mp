@@ -1513,7 +1513,9 @@ void UpdateCutsceneSkip() {
         seen = 0;
         return;
     }
-    if (id != seen) {
+    // The current-cutscene pointer alternates between two slots while one cutscene plays: only a new start
+    // (after nothing was playing) counts as a new cutscene.
+    if (!seen) {
         seen = id;
         seen_at = now;
         presses = 0;
