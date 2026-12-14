@@ -55,6 +55,15 @@ bool ReadVec(std::uintptr_t address, Vec3* out) {
     }
 }
 
+bool WriteU32(std::uintptr_t address, std::uint32_t value) {
+    __try {
+        *reinterpret_cast<volatile std::uint32_t*>(address) = value;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool WriteFloat(std::uintptr_t address, float value) {
     __try {
         *reinterpret_cast<volatile float*>(address) = value;
@@ -514,7 +523,18 @@ std::uintptr_t CreateGhost(std::uintptr_t world, const RemoteTarget& target, std
         if (!CallTypeByName(name.c_str(), &type) || type < 0) continue;
         const float pos[16] = {target.pos.x, target.pos.y, target.pos.z, 1.0f};
         std::uintptr_t handle = 0;
-        if (!CallCreate(world, type, pos, 0, &handle) || !handle) { // 0 = character not loaded in the level
+        // In story levels the game puts a new character in the empty Player 2 slot: it then gets swapped/hidden
+        // by the co-op logic (the ghost vanishes, only the nick shows). Put the slot back as it was.
+        const std::uintptr_t p2_slot = g_base + g_options.player_table_rva + 4u;
+        std::uint32_t p2_before = 0;
+        ReadU32(p2_slot, &p2_before);
+        const bool created_ok = CallCreate(world, type, pos, 0, &handle) && handle;
+        std::uint32_t p2_after = 0;
+        if (created_ok && ReadU32(p2_slot, &p2_after) && p2_after == handle - 0x248 && p2_after != p2_before) {
+            WriteU32(p2_slot, p2_before);
+            if (g_log) g_log("O jogo pôs o fantasma no lugar do Jogador 2; slot restaurado.");
+        }
+        if (!created_ok) { // 0 = character not loaded in the level
             if (name == target.character) {
                 // Ask the game to load the friend's character; use the stand-in meanwhile.
                 const ULONGLONG now = GetTickCount64();
@@ -591,6 +611,22 @@ void UpdateGhosts() {
         g_pool.clear();
         g_world = world;
     }
+    {
+        // If the game took a ghost as Player 2 later on, give the slot back to its own character.
+        static std::uint32_t real_p2 = 0;
+        static bool logged = false;
+        const std::uintptr_t p2_slot = g_base + g_options.player_table_rva + 4u;
+        std::uint32_t p2 = 0;
+        if (ReadU32(p2_slot, &p2)) {
+            if (p2 && IsGhostObject(p2)) {
+                WriteU32(p2_slot, real_p2);
+                if (g_log && !logged) g_log("Fantasma estava no lugar do Jogador 2; slot restaurado.");
+                logged = true;
+            } else {
+                real_p2 = p2;
+            }
+        }
+    }
 
     std::map<int, RemoteTarget> targets;
     {
@@ -604,7 +640,10 @@ void UpdateGhosts() {
         g_level = level;
     }
     for (auto it = targets.begin(); it != targets.end();) {
-        if (level.empty() || it->second.level != level) it = targets.erase(it);
+        // Position (0, 0, 0): the friend is still loading (older versions send it) - no ghost yet.
+        const Vec3& p = it->second.pos;
+        const bool at_origin = std::fabs(p.x) + std::fabs(p.y) + std::fabs(p.z) < 0.05f;
+        if (level.empty() || it->second.level != level || at_origin) it = targets.erase(it);
         else ++it;
     }
     const ULONGLONG now = GetTickCount64();
@@ -1479,7 +1518,7 @@ multiplayer::GameAdapter MakeAdapter() {
         Vec3 p1{};
         if (!PlayerPos(0, &p1)) return false;
         const std::string level = LevelKey();
-        if (level.empty()) return false; // loading or in a menu: the others do not show us
+        if (level.empty() || !g_world_ready) return false; // loading or in a menu: the others do not show us
         state.area = "lmsh";
         state.level = level;
         const std::string name = CharacterName(Player(0));
