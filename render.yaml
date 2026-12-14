@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: lego-marvel-mp-server
+    runtime: node
+    plan: free
+    rootDir: tools/mp_server
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /

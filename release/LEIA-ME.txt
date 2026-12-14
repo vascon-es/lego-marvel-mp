@@ -1,0 +1,43 @@
+LEGO Marvel Super Heroes Multiplayer — protótipo
+
+1. Copie a pasta completa release para um local no computador com o jogo instalado.
+2. Edite marvel_mp.ini nos dois computadores:
+   - Server: URL do relay WebSocket (ex.: ws://192.168.1.10:8081 na rede local).
+   - Room: mesmo código nos dois computadores.
+   - Name: nome diferente para cada jogador.
+   - Password: mesma senha, se configurada.
+3. Para jogar na rede local, deixe um computador executando
+   node tools/mp_server/server.js a partir da pasta do projeto. Node.js 18+ é necessário.
+4. Com o jogo aberto pelo Steam, execute MarvelMPLauncher.exe em cada computador.
+5. Confira marvel_mp.log ao lado do launcher para ver a conexão e os peers.
+
+Estado desta versão: até 16 jogadores por sala. Os outros jogadores aparecem no seu
+mundo como personagens extras criados pelo mod (sem co-op, sem tela dividida):
+- usam o personagem do amigo; se ele não estiver carregado na fase, o mod pede ao jogo
+  para carregá-lo (enquanto carrega aparece o GhostCharacter do ini, padrão Hulk);
+- só aparecem se estiverem na mesma fase, viram para o mesmo lado, andam com animação
+  e acompanham a altura de pulos e voos;
+- repetem pulos (com animação), ataques e habilidades (especiais incluídos), golpe por golpe;
+- objetos que um jogador quebra (caixas de correio, barreiras, hidrantes...) quebram
+  também no jogo dos outros;
+- inimigos e personagens que um jogador derrota caem também no jogo dos outros
+  (o mesmo tipo de inimigo, o mais próximo do lugar onde ele caiu).
+
+O jogo só atualiza os fantasmas com a janela ativa: minimizado, ele pausa.
+Se um amigo não aparecer mesmo estando na mesma sala e fase, feche e abra o jogo de novo pelo launcher
+(a conexão pode ter ficado presa a uma instância antiga do servidor).
+
+Menu F1 (dentro do jogo): mostra a conexão, o código da sala, P2P/NAT e a lista de jogadores
+(personagem, fase, P2P ou servidor, ping). Tab/setas trocam o campo; digite e Enter para trocar
+de sala, nick ou senha (fica salvo no marvel_mp.ini) ou mandar mensagem no chat; Enter num
+jogador mede o ping; F2 liga/desliga P2P; F3 tranca a sala e Del expulsa (só o dono); F5 copia
+o convite. Com o menu aberto o personagem não recebe o teclado.
+O nick de cada jogador aparece em cima do personagem dele.
+
+Como jogar (plug and play): abra o MarvelMPLauncher.exe, escreva seu nick e escolha
+- "Criar sala": o launcher gera um código (ex.: RMPGFH). Clique em "Copiar código", mande para os
+  amigos e clique em "Jogar". Pode pôr uma senha, se quiser.
+- "Entrar numa sala": digite o código que o amigo mandou e clique em "Entrar e jogar".
+- "Continuar na última sala": volta para a sala da vez passada.
+O launcher abre o jogo pela Steam e liga o multiplayer sozinho. Se o jogo já estiver aberto, ele
+troca de sala na hora. Dentro do jogo, F1 abre o menu da sala.

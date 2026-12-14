@@ -1,0 +1,14 @@
+{
+  "name": "lego-marvel-super-heroes-mp-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Private room relay for the Windows PC multiplayer mod",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "GPL-2.0-or-later"
+}
