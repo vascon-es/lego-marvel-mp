@@ -37,34 +37,34 @@ std::atomic<int> g_self{0};
 std::atomic<int> g_rtt_ms{0};
 std::atomic<int> g_owner{0};
 std::atomic<bool> g_locked{false};
-std::string g_refused;               // codigo da recusa definitiva (g_mutex)
-std::vector<std::string> g_commands; // L/x do dono e eventos de jogo, mandados pela thread (g_mutex)
-std::vector<std::pair<int, std::string>> g_events_in; // eventos de jogo recebidos (g_mutex)
+std::string g_refused;               // code of the final refusal (g_mutex)
+std::vector<std::string> g_commands; // owner L/x and game events, sent by the thread (g_mutex)
+std::vector<std::pair<int, std::string>> g_events_in; // game events received (g_mutex)
 std::string g_password;
-std::atomic<bool> g_in_session{false}; // conectado (Stop espera o "q" sair)
-std::atomic<bool> g_end_session{false}; // o servidor recusou: encerra (o proxy do Render nao repassa o fechamento)
+std::atomic<bool> g_in_session{false}; // connected (Stop waits for the "q" to go out)
+std::atomic<bool> g_end_session{false}; // the server refused: stop (Render's proxy does not forward the close)
 std::atomic<bool> g_stop{false};
-bool g_started = false; // a thread fica solta (detach): no fim do processo nao ha join
+bool g_started = false; // the thread is detached: there is no join at process exit
 Url g_url;
 std::string g_room, g_name;
 const auto g_epoch = std::chrono::steady_clock::now();
 
-// ---- Fase 82: conexao direta (P2P) ----
-// O servidor de salas continua achando os jogadores e levando os eventos do mundo (confiaveis, em ordem). O estado de
-// cada jogador (posicao, ~30 por segundo) vai direto de PC para PC por UDP quando a NAT deixa:
-//  1. cada um abre um socket UDP e pergunta a um servidor STUN publico o seu endereco visto da internet;
-//  2. manda pela sala (evento "~p", que as versoes antigas ignoram) um codigo secreto + os seus enderecos
-//     (internet, rede local e 127.0.0.1);
-//  3. os dois lados mandam "ola" para os enderecos um do outro ao mesmo tempo (abre o caminho nas duas NATs);
-//  4. a ligacao so vale como direta depois de uma resposta ("a") ao nosso ola: o caminho funciona nos dois sentidos.
-// Sem caminho direto com alguem (NAT simetrica, firewall, versao antiga), o estado continua indo pelo servidor.
-// Pacotes: LMSHMP|h|de|codigo|tempo  LMSHMP|a|de|codigo|tempo  LMSHMP|s|de|codigo|seq|estado
+// ---- Direct connection (P2P) ----
+// The room server still finds the players and carries the world events (reliable, in order). Each player's state
+// (position, ~30 per second) goes straight from PC to PC over UDP when the NAT allows it:
+//  1. each side opens a UDP socket and asks a public STUN server for its address as seen from the internet;
+//  2. it sends through the room (event "~p", ignored by old versions) a secret code + its addresses
+//     (internet, local network and 127.0.0.1);
+//  3. both sides send "hello" to each other's addresses at the same time (opens the path in both NATs);
+//  4. the link only counts as direct after a reply ("a") to our hello: the path works both ways.
+// With no direct path to someone (symmetric NAT, firewall, old version), the state keeps going through the server.
+// Packets: LMSHMP|h|from|code|time  LMSHMP|a|from|code|time  LMSHMP|s|from|code|seq|state
 struct Link {
-    unsigned long long token = 0; // codigo do outro (chegou pela sala)
+    unsigned long long token = 0; // the other side's code (arrived through the room)
     std::vector<sockaddr_in> candidates;
-    sockaddr_in addr{};           // de onde os pacotes dele chegam
+    sockaddr_in addr{};           // where their packets come from
     bool has_addr = false;
-    bool direct = false;          // recebemos resposta ao nosso ola ha pouco
+    bool direct = false;          // we got a reply to our hello recently
     double last_ack = -100, last_state_rx = -100, last_punch = -100, last_hello = -100, announced = -100;
     int rtt_ms = 0;
     unsigned last_seq = 0;
@@ -75,8 +75,8 @@ SOCKET g_udp = INVALID_SOCKET;
 std::thread g_udp_thread;
 std::atomic<bool> g_udp_run{false};
 unsigned long long g_token = 0;
-std::string g_candidates;    // "ip:porta,ip:porta" (g_mutex)
-std::string g_public_ep;     // endereco visto pelo STUN (g_mutex)
+std::string g_candidates;    // "ip:port,ip:port" (g_mutex)
+std::string g_public_ep;     // address seen by STUN (g_mutex)
 std::vector<sockaddr_in> g_stun_servers;
 unsigned char g_stun_tx[12] = {};
 std::atomic<bool> g_announce_now{false};
@@ -84,13 +84,13 @@ double g_last_announce = -100, g_last_stun = -100, g_last_announce_reply = -100;
 int g_stun_tries = 0;
 unsigned g_udp_seq = 0;
 
-// ---- Fase 83: painel da rede (estilo Radmin VPN): diagnostico da NAT, chat, teste de ping, quem saiu ----
-std::string g_stun_seen[2];               // endereco que cada servidor STUN viu (g_mutex)
-double g_p2p_open_time = 0;               // quando o socket abriu (para dar o veredito da NAT)
+// ---- Network panel: NAT diagnosis, chat, ping test, who left ----
+std::string g_stun_seen[2];               // address each STUN server saw (g_mutex)
+double g_p2p_open_time = 0;               // when the socket opened (to give the NAT verdict)
 std::deque<ChatLine> g_chat;              // g_mutex
 unsigned g_chat_seq = 0;
 std::map<int, PingResult> g_pings;        // g_mutex
-std::map<int, std::pair<std::string, double>> g_left; // quem saiu: nome, quando (g_mutex)
+std::map<int, std::pair<std::string, double>> g_left; // who left: name, when (g_mutex)
 unsigned g_ping_seq = 0;
 
 std::string CleanChat(std::string t) {
@@ -126,7 +126,7 @@ bool ParseUrl(const std::string& text, Url* out) {
         rest = text.substr(6);
     } else if (text.rfind("ws://", 0) == 0) {
         rest = text.substr(5);
-    } else if (text.rfind("https://", 0) == 0) { // aceita o endereco do site do servidor
+    } else if (text.rfind("https://", 0) == 0) { // accepts the server's website address
         out->secure = true;
         rest = text.substr(8);
     } else if (text.rfind("http://", 0) == 0) {
@@ -158,7 +158,7 @@ void SetStatus(const std::string& s) {
     std::fflush(stdout);
 }
 
-std::string Clean(std::string s, size_t limit) { // nada de '|' nem quebra de linha nos campos
+std::string Clean(std::string s, size_t limit) { // no '|' or line breaks in the fields
     for (char& c : s) {
         if (c == '|' || c == '\n' || c == '\r') c = ' ';
     }
@@ -166,7 +166,7 @@ std::string Clean(std::string s, size_t limit) { // nada de '|' nem quebra de li
     return s;
 }
 
-// ------------------------------ P2P: utilidades ------------------------------
+// ------------------------------ P2P: helpers ------------------------------
 std::string EpText(const sockaddr_in& a) {
     char ip[INET_ADDRSTRLEN] = {};
     inet_ntop(AF_INET, &a.sin_addr, ip, sizeof(ip));
@@ -204,7 +204,7 @@ std::string Packet(char kind, const std::string& tail) {
     return std::string("LMSHMP|") + kind + "|" + std::to_string(g_self.load()) + "|" + Hex(g_token) + "|" + tail;
 }
 
-// Enderecos para os outros tentarem: o da internet (STUN), os da rede local e o do proprio PC. g_mutex.
+// Addresses for the others to try: the internet one (STUN), the local network ones and the PC's own. g_mutex.
 void RebuildCandidates() {
     sockaddr_in bound{};
     int len = sizeof(bound);
@@ -231,7 +231,7 @@ void RebuildCandidates() {
     loop.sin_family = AF_INET;
     loop.sin_port = port;
     inet_pton(AF_INET, "127.0.0.1", &loop.sin_addr);
-    list.push_back(EpText(loop)); // dois jogos no mesmo PC (testes)
+    list.push_back(EpText(loop)); // two games on the same PC (tests)
     std::string text;
     for (const std::string& t : list) text += (text.empty() ? "" : ",") + t;
     if (text != g_candidates) {
@@ -240,9 +240,9 @@ void RebuildCandidates() {
     }
 }
 
-// Pergunta aos dois servidores ao mesmo tempo, do mesmo socket. Se os dois virem a mesma porta, a NAT mantem o
-// mapeamento para qualquer destino ("cone"): a abertura dos dois lados funciona. Portas diferentes = NAT simetrica
-// (cada destino ganha uma porta nova): a conexao direta quase sempre falha e o jogo fica pelo servidor.
+// Asks both servers at the same time, from the same socket. If both see the same port, the NAT keeps the
+// mapping for any destination ("cone"): opening from both sides works. Different ports = symmetric NAT
+// (each destination gets a new port): direct connection almost always fails and the game stays on the server.
 void SendStun() {
     if (g_stun_servers.empty()) return;
     unsigned char req[20] = {0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42};
@@ -253,7 +253,7 @@ void SendStun() {
     }
 }
 
-// Resposta do STUN: o nosso endereco visto da internet (XOR-MAPPED-ADDRESS, ou MAPPED-ADDRESS nos antigos).
+// STUN reply: our address as seen from the internet (XOR-MAPPED-ADDRESS, or MAPPED-ADDRESS on old servers).
 void HandleStun(const unsigned char* b, int n, const sockaddr_in& from) {
     if (n < 20 || b[0] != 0x01 || b[1] != 0x01 || b[4] != 0x21 || b[5] != 0x12 || b[6] != 0xA4 || b[7] != 0x42) return;
     if (std::memcmp(b + 8, g_stun_tx, 12) != 0) return;
@@ -330,7 +330,7 @@ void HandleUdp(const char* data, int n, const sockaddr_in& from) {
         l.addr = from;
         l.has_addr = true;
         if (kind == 'h') {
-            reply = Packet('a', f[4]); // devolve o tempo dele: ele mede a ida e volta
+            reply = Packet('a', f[4]); // send their time back: they measure the round trip
         } else if (kind == 'a') {
             const int rtt = static_cast<int>((now - std::atof(f[4].c_str())) * 1000.0);
             if (rtt >= 0 && rtt < 5000) l.rtt_ms = l.rtt_ms ? (l.rtt_ms * 3 + rtt) / 4 : rtt;
@@ -341,7 +341,7 @@ void HandleUdp(const char* data, int n, const sockaddr_in& from) {
             }
         } else if (kind == 's' && f.size() >= 6) {
             const unsigned seq = static_cast<unsigned>(std::strtoul(f[4].c_str(), nullptr, 10));
-            if (seq > l.last_seq || l.last_seq - seq > 1000000u) { // mais novo (ou o outro reiniciou a contagem)
+            if (seq > l.last_seq || l.last_seq - seq > 1000000u) { // newer (or the other side restarted its counter)
                 l.last_seq = seq;
                 l.last_state_rx = now;
                 Peer& p = peer->second;
@@ -390,7 +390,7 @@ void P2POpen() {
         std::printf("[MP] P2P indisponivel (socket UDP); tudo vai pelo servidor\n");
         return;
     }
-    // Sem isto, um "porta fechada" (ICMP) de um endereco que nao responde faz o proximo recvfrom falhar.
+    // Without this, a "port closed" (ICMP) from an address that does not answer makes the next recvfrom fail.
     BOOL no_reset = FALSE;
     DWORD ignored = 0;
     WSAIoctl(g_udp, _WSAIOW(IOC_VENDOR, 12), &no_reset, sizeof(no_reset), nullptr, 0, &ignored, nullptr, nullptr);
@@ -400,7 +400,7 @@ void P2POpen() {
     char port_env[16] = {};
     const DWORD port_chars = GetEnvironmentVariableA("LD_MP_P2P_PORT", port_env, static_cast<DWORD>(sizeof(port_env)));
     const int fixed_port = port_chars > 0 && port_chars < sizeof(port_env) ? std::atoi(port_env) : 0;
-    any.sin_port = htons(static_cast<u_short>(fixed_port >= 1 && fixed_port <= 65535 ? fixed_port : 0)); // opcional: porta fixa
+    any.sin_port = htons(static_cast<u_short>(fixed_port >= 1 && fixed_port <= 65535 ? fixed_port : 0)); // optional: fixed port
     if (bind(g_udp, reinterpret_cast<sockaddr*>(&any), sizeof(any)) != 0) {
         any.sin_port = 0;
         bind(g_udp, reinterpret_cast<sockaddr*>(&any), sizeof(any));
@@ -439,7 +439,7 @@ void P2PClose() {
     g_udp = INVALID_SOCKET;
 }
 
-// Chamado pela thread da conexao a cada ~33 ms: STUN, anuncio, "ola" para abrir caminho e manter vivo.
+// Called by the connection thread every ~33 ms: STUN, announcement, "hello" to open the path and keep it alive.
 void P2PTick(double now) {
     if (g_udp == INVALID_SOCKET) return;
     bool have_public = false;
@@ -447,7 +447,7 @@ void P2PTick(double now) {
         std::lock_guard lock(g_mutex);
         have_public = !g_public_ep.empty();
     }
-    // STUN: no comeco ate responder (uma tentativa por segundo, 8 no maximo); depois a cada 25 s (a NAT muda o mapa)
+    // STUN: at first until it answers (one try per second, 8 at most); then every 25 s (the NAT changes the mapping)
     if ((!have_public && g_stun_tries < 8 && now - g_last_stun > 1.0) || now - g_last_stun > 25.0) {
         g_last_stun = now;
         SendStun();
@@ -467,28 +467,28 @@ void P2PTick(double now) {
         std::snprintf(t, sizeof(t), "%.4f", now);
         for (auto& [id, l] : g_links) {
             if (!l.token) continue;
-            if (l.direct && now - l.last_ack > 4.0) { // sem resposta: o caminho fechou
+            if (l.direct && now - l.last_ack > 4.0) { // no reply: the path closed
                 l.direct = false;
                 auto peer = g_peers.find(id);
                 lost.push_back(peer == g_peers.end() ? std::to_string(id) : peer->second.name);
             }
             if (l.direct) {
-                if (now - l.last_hello > 1.0) { // mantem o caminho aberto e mede a ida e volta
+                if (now - l.last_hello > 1.0) { // keeps the path open and measures the round trip
                     l.last_hello = now;
                     out.push_back({l.addr, Packet('h', t)});
                 }
                 continue;
             }
-            const double every = now - l.announced < 20.0 ? 0.25 : 2.0; // logo depois do anuncio: insiste
+            const double every = now - l.announced < 20.0 ? 0.25 : 2.0; // right after the announcement: insist
             if (now - l.last_punch < every) continue;
             l.last_punch = now;
             for (const sockaddr_in& c : l.candidates) out.push_back({c, Packet('h', t)});
             if (l.has_addr && std::none_of(l.candidates.begin(), l.candidates.end(),
                                            [&](const sockaddr_in& c) { return SameEp(c, l.addr); })) {
-                out.push_back({l.addr, Packet('h', t)}); // o endereco de onde ele ja falou com a gente
+                out.push_back({l.addr, Packet('h', t)}); // the address they already talked to us from
             }
         }
-        // Anuncio pela sala: quando algo mudou, ou de 5 em 5 s enquanto falta caminho direto com alguem
+        // Announcement through the room: when something changed, or every 5 s while a direct path is missing with someone
         const bool announce = g_announce_now.exchange(false) || (any_missing && now - g_last_announce > 5.0);
         if (announce && !g_candidates.empty() && g_commands.size() < 256) {
             g_last_announce = now;
@@ -502,14 +502,14 @@ void P2PTick(double now) {
     if (!lost.empty()) std::fflush(stdout);
 }
 
-// "~p|codigo|ip:porta,..." chegou pela sala (g_mutex travado)
+// "~p|code|ip:port,..." arrived through the room (g_mutex held)
 void OnAnnouncement(int id, const std::string& body) {
     if (id == g_self) return;
     const std::vector<std::string> f = Split(body, '|', 2);
     if (f.size() < 2) return;
     Link& l = g_links[id];
     const unsigned long long token = std::strtoull(f[0].c_str(), nullptr, 16);
-    if (l.token != token) { // outro jogo (reconectou): comeca do zero
+    if (l.token != token) { // another game (reconnected): start from scratch
         l = Link{};
         l.token = token;
     }
@@ -520,14 +520,14 @@ void OnAnnouncement(int id, const std::string& body) {
     }
     l.announced = Now();
     l.last_punch = -100;
-    // quem chegou depois ainda nao tem o nosso: responde (no maximo 1 vez por segundo)
+    // whoever arrived later does not have ours yet: reply (at most once per second)
     if (!l.direct && l.announced - g_last_announce_reply > 1.0) {
         g_last_announce_reply = l.announced;
         g_announce_now = true;
     }
 }
 
-// Estado vai direto para quem tem caminho; devolve true se ainda falta alguem (entao vai pelo servidor tambem).
+// State goes direct to whoever has a path; returns true if someone is still missing (then it goes via the server too).
 bool SendStateDirect(const std::string& state) {
     std::vector<sockaddr_in> to;
     bool need_relay = false;
@@ -560,7 +560,7 @@ void Handle(const std::string& msg) {
         g_announce_now = true;
         return;
     }
-    if (kind == "t") { // nosso ping voltou: ida e volta ate o servidor
+    if (kind == "t") { // our ping came back: round trip to the server
         const double sent = std::atof(rest.c_str());
         const int rtt = static_cast<int>((Now() - sent) * 1000.0);
         if (rtt >= 0 && rtt < 5000) {
@@ -577,7 +577,7 @@ void Handle(const std::string& msg) {
         g_locked = rest == "1";
         return;
     }
-    if (kind == "e") { // e|codigo|texto (o servidor fecha a conexao em seguida)
+    if (kind == "e") { // e|code|text (the server closes the connection right after)
         const size_t bar = rest.find('|');
         const std::string code = rest.substr(0, bar);
         SetStatus("servidor recusou: " + (bar == std::string::npos ? rest : rest.substr(bar + 1)));
@@ -597,7 +597,7 @@ void Handle(const std::string& msg) {
         p.id = id;
         p.name = tail;
         std::printf("[MP] %s entrou na sala\n", tail.c_str());
-        g_announce_now = true; // o novo precisa dos nossos enderecos
+        g_announce_now = true; // the newcomer needs our addresses
         g_left.erase(id);
     } else if (kind == "l") {
         auto it = g_peers.find(id);
@@ -608,9 +608,9 @@ void Handle(const std::string& msg) {
         }
         g_links.erase(id);
         g_pings.erase(id);
-    } else if (kind == "s" && tail.rfind("!~p|", 0) == 0) { // Fase 82: enderecos para a conexao direta
+    } else if (kind == "s" && tail.rfind("!~p|", 0) == 0) { // addresses for the direct connection
         OnAnnouncement(id, tail.substr(4));
-    } else if (kind == "s" && tail.rfind("!~c|", 0) == 0) { // Fase 83: chat da sala
+    } else if (kind == "s" && tail.rfind("!~c|", 0) == 0) { // room chat
         auto peer = g_peers.find(id);
         const std::string text = CleanChat(tail.substr(4));
         if (!text.empty() && id != g_self) {
@@ -618,12 +618,12 @@ void Handle(const std::string& msg) {
             AddChat(id, name, text, false);
             std::printf("[MP] chat %s: %s\n", name.c_str(), text.c_str());
         }
-    } else if (kind == "s" && tail.rfind("!~q|", 0) == 0) { // Fase 83: alguem testa o ping comigo (pelo servidor)
+    } else if (kind == "s" && tail.rfind("!~q|", 0) == 0) { // someone tests the ping with me (through the server)
         const std::vector<std::string> f = Split(tail.substr(4), '|', 3);
         if (f.size() == 3 && std::atoi(f[0].c_str()) == g_self && g_commands.size() < 256) {
             g_commands.push_back("s|!~r|" + std::to_string(id) + "|" + f[1] + "|" + f[2]);
         }
-    } else if (kind == "s" && tail.rfind("!~r|", 0) == 0) { // Fase 83: resposta ao nosso teste de ping
+    } else if (kind == "s" && tail.rfind("!~r|", 0) == 0) { // reply to our ping test
         const std::vector<std::string> f = Split(tail.substr(4), '|', 3);
         auto it = g_pings.find(id);
         if (f.size() == 3 && std::atoi(f[0].c_str()) == g_self && it != g_pings.end() && it->second.pending) {
@@ -631,11 +631,11 @@ void Handle(const std::string& msg) {
             if (ms >= 0 && ms < 10000) it->second.server_ms = ms;
             it->second.pending = false;
         }
-    } else if (kind == "s" && !tail.empty() && tail[0] == '!') { // s|id|!payload: evento de jogo (quebrou um objeto...)
+    } else if (kind == "s" && !tail.empty() && tail[0] == '!') { // s|id|!payload: game event (broke an object...)
         if (g_events_in.size() < 512) g_events_in.emplace_back(id, tail.substr(1));
     } else if (kind == "s") {
         auto link = g_links.find(id);
-        if (link != g_links.end() && Now() - link->second.last_state_rx < 1.5) return; // ja chega direto (mais novo)
+        if (link != g_links.end() && Now() - link->second.last_state_rx < 1.5) return; // already arrives direct (newer)
         Peer& p = g_peers[id];
         p.id = id;
         p.state = tail;
@@ -668,7 +668,7 @@ void Receiver(HINTERNET ws, std::atomic<bool>* alive) {
     *alive = false;
 }
 
-// Uma conexao: abre, entra na sala, manda o estado ~20 Hz ate cair.
+// One connection: open, join the room, send the state ~20 Hz until it drops.
 void Session(HINTERNET session) {
     HINTERNET connect = WinHttpConnect(session, g_url.host.c_str(), g_url.port, 0);
     if (!connect) {
@@ -714,7 +714,7 @@ void Session(HINTERNET session) {
         {
             std::lock_guard lock(g_mutex);
             commands.swap(g_commands);
-            // ate 4 na sala: 30 por segundo; ate 8: 20; mais: 12 (com 16, cada um recebe 15 x 12 = 180 por segundo)
+            // up to 4 in the room: 30 per second; up to 8: 20; more: 12 (with 16, each one receives 15 x 12 = 180 per second)
             const size_t others = g_peers.size();
             const auto interval = std::chrono::milliseconds(others <= 3 ? 30 : others <= 7 ? 48 : 80);
             if (g_local_dirty && now - last_state >= interval) {
@@ -723,7 +723,7 @@ void Session(HINTERNET session) {
                 last_state = now;
             }
         }
-        if (now - last_ping > std::chrono::seconds(1)) { // mede a latencia (o servidor devolve o "t")
+        if (now - last_ping > std::chrono::seconds(1)) { // measures latency (the server echoes the "t")
             char ping[48];
             std::snprintf(ping, sizeof(ping), "t|%.4f", Now());
             if (!SendText(ws, ping)) break;
@@ -732,20 +732,20 @@ void Session(HINTERNET session) {
         bool sent = true;
         for (const std::string& c : commands) sent = sent && SendText(ws, c);
         if (!sent) break;
-        // Fase 82: direto para quem tem caminho P2P; pelo servidor so se ainda falta alguem
+        // direct to whoever has a P2P path; through the server only if someone is still missing
         if (!state.empty() && SendStateDirect(state)) {
             if (!SendText(ws, "s|" + state)) break;
             last_keepalive = now;
         } else if (now - last_keepalive > std::chrono::seconds(5)) {
-            if (!SendText(ws, "k")) break; // fora do jogo (menus) ou tudo direto: so mantem a conexao viva
+            if (!SendText(ws, "k")) break; // outside the game (menus) or all direct: only keep the connection alive
             last_keepalive = now;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(33)); // ~30 estados por segundo
+        std::this_thread::sleep_for(std::chrono::milliseconds(33)); // ~30 states per second
     }
-    SendText(ws, "q"); // saindo: o servidor tira da sala na hora (o fechamento da conexao nao chega pelo proxy)
+    SendText(ws, "q"); // leaving: the server removes us from the room at once (the connection close does not get through the proxy)
     g_in_session = false;
     WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-    WinHttpCloseHandle(ws); // destrava o Receive
+    WinHttpCloseHandle(ws); // unblocks Receive
     receiver.join();
     WinHttpCloseHandle(connect);
     g_self = 0;
@@ -785,7 +785,7 @@ void Run() {
         return;
     }
     P2POpen();
-    // o servidor gratuito pode estar "dormindo": a primeira conexao demora ate ~1 minuto
+    // the free server may be "asleep": the first connection takes up to ~1 minute
     WinHttpSetTimeouts(session, 15000, 60000, 15000, 0);
     int wait_ms = 2000;
     while (!g_stop) {
@@ -794,7 +794,7 @@ void Run() {
         Session(session);
         {
             std::lock_guard lock(g_mutex);
-            if (!g_refused.empty()) break; // senha errada, expulso...: tentar de novo nao adianta
+            if (!g_refused.empty()) break; // wrong password, kicked...: retrying does not help
         }
         if (std::chrono::steady_clock::now() - started > std::chrono::seconds(30)) wait_ms = 2000;
         for (int waited = 0; waited < wait_ms && !g_stop; waited += 100) {
@@ -840,9 +840,9 @@ bool Start(const std::string& url, const std::string& room, const std::string& n
     static bool atexit_set = false;
     if (!atexit_set) {
         std::atexit([] {
-            Stop(); // fechar o jogo: avisa o servidor (senao os outros so veem a saida 12 s depois)
-            // Ao fechar o processo o Windows ja matou as threads: a std::thread global ainda "ativa" abortaria o jogo
-            // no destrutor. Solta ela antes disso.
+            Stop(); // closing the game: tell the server (otherwise the others only see us leave 12 s later)
+            // When the process exits Windows has already killed the threads: the global std::thread, still "joinable", would
+            // abort the game in its destructor. Detach it first.
             if (g_udp_thread.joinable()) g_udp_thread.detach();
         });
         atexit_set = true;
@@ -852,7 +852,7 @@ bool Start(const std::string& url, const std::string& room, const std::string& n
 
 void Stop() {
     g_stop = true;
-    for (int i = 0; i < 25 && (g_in_session || g_started); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20)); // o "q"
+    for (int i = 0; i < 25 && (g_in_session || g_started); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the "q"
 }
 
 void SetLocalState(const std::string& state) {
@@ -959,7 +959,7 @@ NetInfo GetNetInfo() {
     if (a && b) {
         info.nat = g_stun_seen[0] == g_stun_seen[1] ? Nat::kOpen : Nat::kSymmetric;
     } else if (a || b) {
-        info.nat = waited > 10.0 ? Nat::kOpen : Nat::kTesting; // so um servidor respondeu: o mapeamento existe
+        info.nat = waited > 10.0 ? Nat::kOpen : Nat::kTesting; // only one server answered: the mapping exists
     } else {
         info.nat = waited > 10.0 ? Nat::kBlocked : Nat::kTesting;
     }
@@ -1011,7 +1011,7 @@ PingResult LastPing(int id) {
     r.valid = true;
     auto link = g_links.find(id);
     if (g_p2p_on && link != g_links.end() && link->second.direct) r.direct_ms = link->second.rtt_ms;
-    if (r.pending && Now() - r.started > 4.0) r.pending = false; // sem resposta (versao antiga ou caiu)
+    if (r.pending && Now() - r.started > 4.0) r.pending = false; // no reply (old version or dropped)
     return r;
 }
 
@@ -1028,10 +1028,10 @@ double LatencySeconds(int peer, int their_server_rtt_ms) {
         auto it = g_links.find(peer);
         if (g_p2p_on && it != g_links.end() && it->second.direct && it->second.rtt_ms > 0 &&
             Now() - it->second.last_state_rx < 1.5) {
-            return it->second.rtt_ms * 0.5e-3; // direto: metade da nossa ida e volta com ele
+            return it->second.rtt_ms * 0.5e-3; // direct: half of our round trip with them
         }
     }
-    return (g_rtt_ms.load() + their_server_rtt_ms) * 0.5e-3; // pelo servidor: nossa metade + a dele
+    return (g_rtt_ms.load() + their_server_rtt_ms) * 0.5e-3; // through the server: our half + theirs
 }
 
 } // namespace runtime::mp_net

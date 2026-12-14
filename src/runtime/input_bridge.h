@@ -18,9 +18,9 @@ void SetEnabled(bool enabled);
 void SetRemoteInput(const ControllerInput& input);
 void ClearRemoteInput();
 bool GetLocalInput(ControllerInput* input);
-// Chamado na thread principal do jogo a cada leitura do controle 0 (uma vez por quadro).
+// Called on the game's main thread on every read of controller 0 (once per frame).
 void SetGameThreadCallback(void (*callback)());
-// Teste: soma botões ao controle 0 por alguns milissegundos (comando "pad" da DLL).
+// Test: adds buttons to controller 0 for a few milliseconds (the DLL's "pad" command).
 void InjectLocalButtons(std::uint16_t buttons, unsigned milliseconds);
 
 } // namespace runtime::multiplayer::input_bridge

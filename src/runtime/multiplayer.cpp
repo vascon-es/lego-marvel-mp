@@ -39,7 +39,7 @@ bool Connect(const std::string& server, const std::string& room, const std::stri
     Disconnect();
     g_connected = runtime::mp_net::Start(server, room, name, password);
     if (g_connected) {
-        // O hook do XInput so le o controle local e da o quadro do jogo ao adaptador.
+        // The XInput hook only reads the local controller and hands the game frame to the adapter.
         runtime::multiplayer::input_bridge::Install();
         runtime::multiplayer::input_bridge::SetEnabled(false);
     }
@@ -80,7 +80,7 @@ void Tick() {
     }
     runtime::multiplayer::input_bridge::ControllerInput local_input;
     if (runtime::multiplayer::input_bridge::GetLocalInput(&local_input)) {
-        // buttons leva a ação do personagem (preenchida pelo adaptador), não os botões do XInput.
+        // buttons carries the character's action (filled by the adapter), not the XInput buttons.
         local.left_trigger = local_input.left_trigger;
         local.right_trigger = local_input.right_trigger;
         local.left_x = local_input.left_x;
@@ -101,7 +101,7 @@ void Tick() {
             if (payload.rfind("g|", 0) == 0) g_adapter.apply_remote_event(peer_id, payload.substr(2));
         }
     } else {
-        // Esvazia o buffer mesmo sem adaptador, evitando eventos antigos ao configurar um depois.
+        // Drain the buffer even without an adapter, so old events are not applied when one is set later.
         runtime::mp_net::TakeEvents();
     }
 
@@ -137,8 +137,8 @@ void Tick() {
         }
     }
 
-    // Sem co-op: os outros jogadores aparecem como personagens extras criados pelo adaptador,
-    // nunca como o P2 do jogo. O controle virtual do P2 fica sempre desconectado.
+    // No co-op: the other players appear as extra characters created by the adapter,
+    // never as the game's P2. The virtual P2 controller always stays disconnected.
     runtime::multiplayer::input_bridge::ClearRemoteInput();
 }
 

@@ -60,7 +60,7 @@ std::wstring ReadSetting(const wchar_t* ini, const wchar_t* key, const wchar_t* 
     return value;
 }
 
-// Pedido do menu F1 (trocar sala/nick/senha): feito na thread da rede, a mesma do Connect.
+// F1 menu request (change room/nick/password): done on the network thread, the same one as Connect.
 std::mutex g_apply_mutex;
 bool g_apply_pending = false;
 std::string g_apply_room, g_apply_name, g_apply_password;
@@ -135,7 +135,7 @@ DWORD WorkerImpl() {
     const std::string password = Utf8(ReadSetting(ini.c_str(), L"Password", L"", 256));
     Log("Iniciando multiplayer; sala=" + room + ", servidor=" + server);
     {
-        // Primeiro de tudo: o menu F1 precisa pegar o jogo antes de ele criar a tela (Direct3D).
+        // First of all: the F1 menu must catch the game before it creates its screen (Direct3D).
         std::string error;
         if (runtime::overlay::Install(&error)) Log("Menu F1 e nomes dos jogadores ativos." + (error.empty() ? std::string() : " (" + error + ")"));
         else Log("Menu F1 não instalado: " + error);
@@ -183,7 +183,7 @@ DWORD WorkerImpl() {
                 new_password = g_apply_password;
             }
         }
-        // O launcher grava a sala no ini mesmo com o jogo já aberto: troca sozinho.
+        // The launcher writes the room to the ini even with the game already running: switch automatically.
         const ULONGLONG tick = GetTickCount64();
         if (!apply && tick >= next_ini_check) {
             next_ini_check = tick + 1500;

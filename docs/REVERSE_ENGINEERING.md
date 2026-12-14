@@ -1,233 +1,224 @@
-# LEGO Marvel Super Heroes — estado da análise
+# LEGO Marvel Super Heroes — reverse engineering notes
 
-## Executável instalado
+All addresses are VAs with the image base at 0x400000 (the mod rebases them: `module + VA − 0x400000`).
 
-- Caminho: `C:\Program Files (x86)\Steam\steamapps\common\LEGO Marvel Super Heroes\LEGOMARVEL.exe`
+## Installed executable
+
+- Path: `C:\Program Files (x86)\Steam\steamapps\common\LEGO Marvel Super Heroes\LEGOMARVEL.exe`
 - SHA-256: `08B7018182EDF6CD0AB13EC337368FEBFAF0713E3B58BF04D2C6D87626C25856`
-- Arquitetura: x86, máquina PE `0x014C`
+- Architecture: x86, PE machine `0x014C`
 - `SizeOfImage`: `0x1BE9000`
-- Timestamp PE: 12 de junho de 2014, 06:58:20 UTC
-- ASLR: habilitado; uma sessão observada carregou o módulo em `0x00980000`. Esse endereço muda entre sessões.
-- Arquivos locais do jogo: `GAME.DAT`, `GAME0.DAT` até `GAME10.DAT`.
-- Imports de controle: `XINPUT1_3.dll` por ordinal 2, 3 e 4, além de `DINPUT8.dll` por `DirectInput8Create`. Na XInput 1.3, ordinal 2 é `XInputGetState`, ordinal 3 é `XInputSetState` e ordinal 4 é `XInputGetCapabilities`.
+- PE timestamp: June 12, 2014, 06:58:20 UTC
+- ASLR: enabled; one session loaded the module at `0x00980000`. The address changes between sessions.
+- Local game files: `GAME.DAT`, `GAME0.DAT` through `GAME10.DAT`.
+- Input imports: `XINPUT1_3.dll` by ordinals 2, 3 and 4, plus `DINPUT8.dll` via `DirectInput8Create`. In XInput 1.3,
+  ordinal 2 is `XInputGetState`, ordinal 3 is `XInputSetState` and ordinal 4 is `XInputGetCapabilities`.
 
-## Compatibilidade de offsets
+## Offset compatibility
 
-O repositório público [Marvel-DevMenu](https://github.com/hahayeit/Marvel-DevMenu) mostra que este jogo aceita DLLs x86 e documenta uma build com `SizeOfImage 0x1BCB000`, fingerprint `B55B21AE3A238E33A2FABAE888D5DE119087445C2F242BE96E45B92F3BCBA477` e outros offsets. O `LEGOMARVEL.exe` instalado aqui tem outro fingerprint e outra imagem PE.
+The public [Marvel-DevMenu](https://github.com/hahayeit/Marvel-DevMenu) repository shows that this game accepts x86
+DLLs and documents a build with `SizeOfImage 0x1BCB000`, fingerprint
+`B55B21AE3A238E33A2FABAE888D5DE119087445C2F242BE96E45B92F3BCBA477` and other offsets. The `LEGOMARVEL.exe` installed
+here has a different fingerprint and PE image.
 
-Um endereço de função documentado para aquela build (`0x93D9E0`) aponta para instruções diferentes nesta cópia. Por isso o código multiplayer não importa as tabelas de endereços do DevMenu nem as do LEGO Dimensions. Antes de qualquer escrita será necessária uma assinatura específica desta build e uma validação de ponteiros em runtime.
+A function address documented for that build (`0x93D9E0`) points to different instructions in this copy, so the
+multiplayer code does not import the DevMenu or LEGO Dimensions address tables. Many DevMenu globals do appear in
+this build shifted by `+0x1BCB0`.
 
-## Observação da sessão
+## First session
 
-- O jogo foi aberto com autorização e chegou à primeira fase jogável em Manhattan.
-- Nenhum arquivo de save foi encontrado nos dois caminhos comuns consultados (`%LOCALAPPDATA%\EMU\Steam\249130\remote\savedgames` e `%APPDATA%\Warner Bros. Interactive Entertainment\LEGO MARVEL Super Heroes\SavedGames`).
-- A sessão local de rede conectou a DLL ao relay em `127.0.0.1:8081` e recebeu um peer de teste.
-- A janela minimizou antes da verificação do segundo jogador. A criação e o controle visual do P2 ainda não foram confirmados.
-- No menu, os endereços da tabela de jogador referenciados pelo DevMenu estavam zerados, então ainda não havia um personagem de campanha para observar.
+- The game was opened and reached the first playable level in Manhattan.
+- No save file was found in the two usual locations (`%LOCALAPPDATA%\EMU\Steam\249130\remote\savedgames` and
+  `%APPDATA%\Warner Bros. Interactive Entertainment\LEGO MARVEL Super Heroes\SavedGames`).
+- The network layer connected the DLL to a relay at `127.0.0.1:8081` and received a test peer.
 
-## Dados que faltam para o adaptador
+## Early approach (abandoned): remote player as P2
 
-1. Raiz da cena/área atual e estado de carregamento.
-2. Ponteiro e posição do P1, além do setter nativo de movimento/transform.
-3. Caminho suportado para ativar/criar o personagem remoto como P2, sem depender de um controle físico extra.
-4. Estrutura de entrada de P2 para movimento, pulo e ataque, e controle da divisão de tela.
-5. Criação e remoção seguras de P2 ao entrar/sair da sala ou mudar de cena.
+The first version hooked the executable's `XInputGetState`/`XInputGetCapabilities` imports and fed remote input to
+controller index 1, sending a Start pulse to try to activate P2 and let the game's own co-op handle animation and
+collision. The design was changed to ghosts (below), as in the LEGO Dimensions mod, and remote input is no longer
+sent to P2.
 
-## Rota de controle implementada, ainda não validada no jogo
+## Player table (static analysis)
 
-O plugin intercepta as importações `XInputGetState` e `XInputGetCapabilities` no executável e entrega os comandos recebidos no índice 1. Ao primeiro estado remoto, envia um pulso de Start para tentar ativar o P2. Isso visa usar a entrada nativa do co-op, deixando o jogo simular animações, colisões e ações. O jogo consulta índices XInput de 0 a 3; esse intervalo é documentado pela [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/xinput/nf-xinput-xinputgetstate). Ainda falta validar se esta build ativa o P2 por essa rota e aceita o Start virtual sem controle físico.
+- DevMenu globals (build `0x1BCB000`) appear in this build shifted by `+0x1BCB0` in the `0x1993xxx` block
+  (e.g. 0x19936ac → 0x19b535c, 606 code references).
+- `0x1999F28`/`0x1999F2C` looked like the P1/P2 table (zeroed together at `0xFE10A1`/`0xFE13A1`), but in game it
+  turned out to be a list node; the real table is below.
+- Position: `+0x50` (x, y, z floats), as in DevMenu. `marvel_mp.log` prints P1/P2 and their positions every 5 s;
+  if P1 stays "invalid" while in game, adjust `PlayerTableRva`/`PositionOffset` in the ini.
 
-Por enquanto, quando não há adaptador de jogo, o código encaminha o primeiro jogador remoto da sala ao controle local de P2 sem verificar área/fase. O relay comporta até 16 conexões, mas o jogo recebe apenas um controle remoto local nesta versão. Sincronização de fase, posição e câmera continua pendente.
+## Server
 
-O procedimento preferido é usar a rotina nativa de controle do jogo e reservar escritas diretas para telemetria ou correções validadas.
+The public relay is the mod's own: `wss://lego-marvel-mp-server.onrender.com`, service `lego-marvel-mp-server` on
+Render, created from `render.yaml` (root `tools/mp_server`, free plan). Earlier the LEGO Dimensions relay was used;
+it accepts protocol 3 with separate rooms.
 
-## 2026-12-14 — tabela de jogadores nesta build (análise estática)
+## Creating extra characters (ghosts, no co-op)
 
-- Os globais do DevMenu (build `0x1BCB000`) aparecem nesta build com deslocamento de dados `+0x1BCB0` no bloco
-  `0x1993xxx` (ex.: 0x19936ac → 0x19b535c, 606 referências no código).
-- Tabela de jogadores: **VA `0x1999F28` (P1) e `0x1999F2C` (P2)**, RVA `0x1599F28`. 8 referências cada; em
-  `0xFE10A1`/`0xFE13A1` o jogo zera os dois em sequência (reset da tabela), e o objeto é lido em `+0x40`.
-- Posição: `+0x50` (x,y,z float), herdado do DevMenu. **Falta confirmar em jogo**: o `marvel_mp.log` agora
-  mostra P1/P2 e as posições a cada 5 s. Se P1 ficar "inválido" com o personagem em jogo, ajuste
-  `PlayerTableRva`/`PositionOffset` no ini.
-- `src/runtime/marvel_adapter.*`: envia a posição do P1; no receptor, o P2 (dirigido pelo controle remoto via XInput)
-  é teleportado para a posição do amigo quando se afasta mais que `SnapDistance`.
+Goal: like LEGO Dimensions, up to 16 players as extra characters; no P2/co-op.
 
-## Servidor
+Static findings (dumpbin /disasm):
+- `0x181D744` = character type manager (global). `0xB74A20` = `int __thiscall TypeByName(mgr, const char*)`
+  (returns the type index or -1). E.g. the game asks for `"Shield_Drone"` at `0x52603D`.
+- `0xE3EB10` = `void* __cdecl CreateCharacter(world, type, const float* pos, angle16, const char* name_or_0, flags=1)`.
+  Used by `BoltCreatesCreature` (`0x523E08`) and 6 other callers. Two internal paths: `0xA31590`
+  (returns obj, character = [obj+0x20]) and `0xA30190` (returns the character; return value = character+0x248).
+- `0x7AC490` = `__thiscall` world of an object: index via vtable+0x20, global table `[0x19659B0]+i*4+0xC`, field +0x94.
+- Test commands: write lines into `marvel_mp_cmd.txt` next to the DLL (`info`, `type <Name>`,
+  `spawn <Name> [dx dy dz]`, `dump <hex> [hexlen]`, `write <hex> x y z`, `overlay`, ...). The game runs them on its own
+  thread and the result goes to `marvel_mp.log` with a `[DEV]` prefix.
 
-O relay público agora é próprio: `wss://lego-marvel-mp-server.onrender.com`, serviço `lego-marvel-mp-server` no Render
-criado pelo `render.yaml` (raiz `tools/mp_server`, plano grátis). Antes era usado o relay do LEGO Dimensions, que aceita o
-protocolo 3 com salas separadas. Testado no Render com
-dois clientes protocolo 3.
+## Validated in game (Manhattan)
 
-## 2026-12-14 — criar personagens extras (fantasmas, sem co-op)
+- **Correct player table: VA `0x1961CB8` (P1) / `0x1961CBC` (P2)**.
+  Characters have vtable VA `0x11E111C`; list of live characters at `0x1999970`.
+- `TypeByName` works: `Shield_Drone`=742, `SpiderMan`=90, `Hulk`=0; `IronMan`/`Iron_Man`/`Captain_America` = -1.
+- `CreateCharacter(world=WorldOf(P1), type, pos, 0, 0, 1)` **created a Hulk** next to the player. Return = object+0x248;
+  returns 0 when the character is not loaded in the level (SpiderMan gave 0). The new one joins the `0x1999970` list.
+- Writing `+0x50` (and the copies `+0x160/+0x510/+0x520/+0x530/+0x580/+0x644`, `[+0x28]+0x50/B0/168`,
+  `[+0x30]+0xA0`) does **not** teleport: the game restores it on the next frame.
+- Native teleport: `0xABD900(character, float pos[4], angle16, flags)` (cdecl). Called by `0x93F6A0`
+  (`__thiscall(char, pos, angle, 6 bools)`, ret 0x20) and `0x9478D0` (flags `0x59D`). The request stores pos at
+  +0x80, angle at +0x90 and flags at +0x92.
+- Hooks: `XInputGetState` is not called every frame without a controller, and the D3D9 `Present` of a temporary
+  device's vtable is not the game's. What works: inline hook at `0x798DD0` (handler of the `ApiCharacterManager`
+  stages, first instruction `cmp byte ptr [abs],0`, 7 bytes), chaining if there is already a `jmp`.
+- When minimized the game pauses and no code runs.
 
-Pedido do usuário: igual ao LEGO Dimensions, até 16 jogadores como personagens extras; nada de P2/co-op.
-O encaminhamento do controle remoto para o P2 foi desligado.
+## Level detection
 
-Achado estático (dumpbin /disasm), VAs com base 0x400000:
-- `0x181D744` = gerenciador de tipos de personagem (global). `0xB74A20` = `int __thiscall TypeByName(mgr, const char*)`
-  (devolve o índice do tipo ou -1). Ex.: o jogo pede `"Shield_Drone"` em `0x52603D`.
-- `0xE3EB10` = `void* __cdecl CreateCharacter(mundo, tipo, const float* pos, angulo16, const char* nome_ou_0, flags=1)`.
-  Usado pelo `BoltCreatesCreature` (`0x523E08`) e por 6 outros chamadores. Dois caminhos internos: `0xA31590`
-  (devolve obj, personagem = [obj+0x20]) e `0xA30190` (devolve personagem; retorno = personagem+0x248).
-- `0x7AC490` = `__thiscall` mundo do objeto: índice via vtable+0x20, tabela global `[0x19659B0]+i*4+0xC`, campo +0x94.
-- Comandos de teste: escreva linhas em `marvel_mp_cmd.txt` ao lado da DLL (`info`, `type <Nome>`,
-  `spawn <Nome> [dx dy dz]`, `dump <hex> [hexlen]`, `write <hex> x y z`). O jogo executa na própria thread (hook do
-  XInputGetState do controle 0) e o resultado sai no `marvel_mp.log` com prefixo `[DEV]`.
+- Level table: `[0x19AF76C]` (stride 0x2AC, path at +0), count at `0x19AF770` (44). 0 = `Manhattan`,
+  5–15 Manhattan interiors, 16–30 story (`Story\1GrandCentral`…`Story\15Galactus`), 31+ bonus/builder.
+  (= DevMenu addresses + 0x1BCB0.)
+- **Current level = int at `0x19ADDD4`**, written at `0xBAEA41` from the active event:
+  `[0x19AFC0C] + [0x14FA654]*0x48 + 0x3B` (signed byte). `0x14FA654` is -1 outside events; the index stays valid.
+- The sent state carries `level = "index:path"` (e.g. `0:Manhattan`). The receiver only shows ghosts from the same
+  level; while loading the client does not send its position. Tested: a bot in the same level appears, a bot in
+  `16:Story\1GrandCentral` does not.
 
-## 2026-12-14 — validado com o jogo aberto (Manhattan)
+## Facing
 
-- **Tabela de jogadores correta: VA `0x1961CB8` (P1) / `0x1961CBC` (P2)**; `0x1999F28` era outra coisa (nó de lista).
-  Personagens têm vtable VA `0x11E111C`; lista de personagens vivos em `0x1999970`.
-- `TypeByName` funciona: `Shield_Drone`=742, `SpiderMan`=90, `Hulk`=0; `IronMan`/`Iron_Man`/`Captain_America` = -1.
-- `CreateCharacter(mundo=WorldOf(P1), tipo, pos, 0, 0, 1)` **criou um Hulk** ao lado do jogador. Retorno = objeto+0x248;
-  devolve 0 quando o personagem não está carregado na fase (SpiderMan deu 0). O novo entra na lista `0x1999970`.
-- Escrever em `+0x50` (e nas cópias `+0x160/+0x510/+0x520/+0x530/+0x580/+0x644`, `[+0x28]+0x50/B0/168`,
-  `[+0x30]+0xA0`) **não** teleporta: o jogo restaura no quadro seguinte.
-- Teleporte nativo: `0xABD900(personagem, float pos[4], angulo16, flags)` (cdecl). Chamado por `0x93F6A0`
-  (`__thiscall(pers, pos, angulo, 6 bools)`, ret 0x20) e `0x9478D0` (flags `0x59D`). O pedido guarda pos em +0x80,
-  ângulo em +0x90 e flags em +0x92. **Ainda não testado em jogo** (o jogo fechou antes).
-- Hooks: `XInputGetState` não é chamado todo quadro sem controle conectado e o `Present` do D3D9 (vtable do
-  dispositivo temporário) não é a do jogo. Funciona: hook inline em `0x798DD0` (tratador das etapas do
-  `ApiCharacterManager`, 1ª instrução `cmp byte ptr [abs],0` de 7 bytes), que encadeia se já houver um `jmp`.
-- Minimizado, o jogo pausa e nenhum código roda.
+- **Facing = u16 at `character+0x94`** (0x0000–0xFFFF = full turn; copy at `+0x910`; rotation matrix at
+  `+0x130..+0x15C`). Found by teleporting a character with angles 0/0x4000/0x8000/0xC000 through `0xABD900`.
+- The native teleport takes the angle (3rd argument, stored at `request+0x90`), and the game uses it too (`0x97BBB1`).
+- The client sends `facing_x = sin(a)`, `facing_z = cos(a)`; the receiver converts back and also teleports when the
+  turn exceeds 0x400 (~5.6°). Tested: the ghost's facing follows the bot.
+- A character hidden at y=-10000 **leaves the active list** `0x1999970` and teleporting it throws. Reuse only takes
+  hidden characters still in the list; if the teleport fails the ghost is recreated.
 
-## 2026-12-14 — detecção de fase
+## Walk animation — failed attempts
 
-- Tabela de fases: `[0x19AF76C]` (passo 0x2AC, caminho em +0), quantidade em `0x19AF770` (44). 0 = `Manhattan`,
-  5–15 interiores de Manhattan, 16–30 história (`Story\1GrandCentral`…`Story\15Galactus`), 31+ bônus/builder.
-  (= endereços do DevMenu + 0x1BCB0.)
-- **Fase atual = int em `0x19ADDD4`**, escrito em `0xBAEA41` a partir do evento ativo:
-  `[0x19AFC0C] + [0x14FA654]*0x48 + 0x3B` (byte com sinal). `0x14FA654` fica -1 fora de evento; o índice continua válido.
-- O estado enviado leva `level = "índice:caminho"` (ex. `0:Manhattan`). O receptor só mostra fantasmas da mesma fase;
-  durante carregamento o cliente não envia posição. Testado: bot na mesma fase aparece, bot em
-  `16:Story\1GrandCentral` não aparece.
+- Character velocity: `+0x300` = requested velocity (stick × 2.5, recomputed and cleared every frame by the game),
+  `+0x320` = actual velocity (integrated by physics). `+0x93C` goes from 0.49 (idle) to 0.79 (walking).
+- There is no separate "animation state" field in the character object (30 s recording walking/idle).
+- Writing `+0x300/+0x320` on the ghost does **not** animate (it keeps sliding) and, without teleports, physics
+  accumulates the velocity and the character flies off. Off by default (test commands `ghostmode 0|1|2`,
+  `poke <off> <float>`).
+- The analog stick is not in the character object; `[p1+0x270]` holds the last movement but is not the input.
+  `0x4988F0` (adds into `+0x300`) belongs to another class (target at `+0x2C0`, position at `+0x2F0`).
 
-## 2026-12-14 — direção do personagem
+## Walk animation SOLVED (moving like the AI)
 
-- **Direção = u16 em `personagem+0x94`** (0x0000–0xFFFF = volta completa; cópia em `+0x910`; matriz de rotação em
-  `+0x130..+0x15C`). Achado teleportando um personagem com ângulos 0/0x4000/0x8000/0xC000 pelo `0xABD900`.
-- O teleporte nativo aceita o ângulo (3º argumento, guardado em `pedido+0x90`), e o jogo também o usa (`0x97BBB1`).
-- O cliente envia `facing_x = sin(a)`, `facing_z = cos(a)`; o receptor converte de volta e teleporta também quando o
-  giro passa de 0x400 (~5,6°). Testado: direção do fantasma acompanha a do bot.
-- Personagem escondido em y=-10000 **sai da lista de ativos** `0x1999970` e o teleporte dele lança exceção.
-  O reaproveitamento só usa escondidos ainda presentes na lista; se o teleporte falhar, o fantasma é recriado.
+- Hardware breakpoint (test commands `watch <address>` / `hits`) on `P1+0x300`: the only writer is at
+  `0x97231A`, inside `0x971F50` (__thiscall(controller, command*)), which turns the movement command into the
+  requested velocity. Called by `0x97BE70` (__thiscall(controller, command*), ret 4; 42 callers: scripts and AI).
+- AI sequence (`0x4D0790`): `0x940350(character, float v[4])` writes the requested velocity at `+0x300`;
+  `0x4AC070(command, controller)` initializes the command (0x2C bytes; `+0x10..+0x18` copied from `controller+0x28`,
+  `+0x20` = flags, starts at 2); `command+0x20 |= 1`; `0x97BE70(controller, &command)`.
+- Character controller: `[character+0x428]` (the object has `+0x70` = character).
+- The mod does this on the ghost every frame with the friend's velocity + a `2 × (target − position)` correction,
+  and only teleports when the ghost is more than 1.5 m from the target. Confirmed on screen: the ghost walks with
+  animation. Default mode `ghostmode 3` (0 = teleport only, 1 = write velocity, 2 = velocity without teleport).
 
-## 2026-12-14 — animação de andar (ainda não resolvida)
+## Jumping and flying
 
-- Velocidade do personagem: `+0x300` = velocidade pedida (controle × 2,5, recalculada e zerada todo quadro pelo jogo),
-  `+0x320` = velocidade real (integrada pela física). `+0x93C` vai de 0,49 (parado) a 0,79 (andando).
-- Não existe campo de "estado de animação" separado no objeto do personagem (gravação de 30 s andando/parado).
-- Escrever `+0x300/+0x320` no fantasma **não** anima (continua deslizando) e, sem teleporte, a física acumula a
-  velocidade e o personagem sai voando. Desligado por padrão (comando de teste `ghostmode 0|1|2`, `poke <off> <float>`).
-- O analógico não está no objeto do personagem; `[p1+0x270]` guarda o último movimento mas não é a entrada.
-  `0x4988F0` (soma em `+0x300`) é de outra classe (alvo em `+0x2C0`, posição em `+0x2F0`).
-- Próximo caminho: achar como a IA (parceiro que segue o jogador) move personagens com animação e usar isso.
+- Virtual buttons: the mod can add XInput buttons to controller 0 (test command `pad <hex> <ms>`); `pad 1000`
+  (A) makes the player jump (height 0.38 → 1.05 m). The game only reads the controller while its window is active.
+- Vertical velocity (`+0x324`) is only written by common physics (`0x96A2C6`), so it does not lead to the jump
+  function.
+- `[character+0x428]` is the character's **current state** (the object changes with the action), not a fixed
+  controller; its `+0x28..+0x30` are state data, not buttons.
+- Movement command bits (`+0x10/+0x14/+0x18/+0x20`; test command `cmdbits`): none makes the ghost jump.
+  **Careful:** sweeping all bits of `+0x20` turned off a ghost's collision (it fell through the floor).
+- On the ground the ghost is moved like the AI (animated). If the friend is > 0.6 m above (jump/flight) or the ghost
+  is > 2 m below, height follows by teleport. Tested with the bot jumping (`MP_JUMP=3`): the ghost follows the arc
+  0.38 → 1.75 → 0.4 m.
 
-## 2026-12-14 — animação de andar RESOLVIDA (movimento como a IA)
+## Attacks: first findings
 
-- Ponto de parada de hardware (comando de teste `watch <endereço>` / `hits`) em `P1+0x300`: único escritor em
-  `0x97231A`, dentro de `0x971F50` (__thiscall(controlador, comando*)), que transforma o comando de movimento em
-  velocidade pedida. Chamado por `0x97BE70` (__thiscall(controlador, comando*), ret 4; 42 chamadores: scripts e IA).
-- Sequência da IA (`0x4D0790`): `0x940350(personagem, float v[4])` grava a velocidade pedida em `+0x300`;
-  `0x4AC070(comando, controlador)` inicializa o comando (0x2C bytes; `+0x10..+0x18` copiado de `controlador+0x28`,
-  `+0x20` = flags, inicia em 2); `comando+0x20 |= 1`; `0x97BE70(controlador, &comando)`.
-- Controlador do personagem: `[personagem+0x428]` (o objeto tem `+0x70` = personagem).
-- O mod faz isso no fantasma todo quadro com a velocidade do amigo + correção `2 × (alvo − posição)`, e só teleporta
-  quando o fantasma passa de 1,5 m do alvo. Confirmado na tela pelo usuário: o fantasma anda com animação.
-  Modo padrão `ghostmode 3` (0 = só teleporte, 1 = escrever velocidade, 2 = velocidade sem teleporte).
+- `[character+0x428]` is the **current state** and is recreated on every action (new address). Classes seen on P1
+  (Hulk): idle/walking = vtable `0x11E0B9C` (`+0x28..+0x30` = `00080000 00000000 00040020`); attack (X) =
+  `0x120C404` (`00880146 00000300 00028000`) followed by `0x120CFB4` (`00000045 00000100 00800000`).
+- `character+0x6C8` is written several times per frame (`0xC1955C/0xC19579/0xC195A5/0xE8523D`); not useful.
 
-## 2026-12-14 — pulo e voo
+## Attacks: the character state machine
 
-- Botões virtuais: o mod pode somar botões XInput ao controle 0 (comando de teste `pad <hex> <ms>`); `pad 1000`
-  (A) faz o jogador pular (altura 0,38 → 1,05 m). O jogo só lê o controle com a janela ativa.
-- A velocidade vertical (`+0x324`) é escrita só pela física comum (`0x96A2C6`), então ela não leva à função de pulo.
-- `[personagem+0x428]` é o **estado atual** do personagem (muda de objeto conforme a ação), não um controle fixo;
-  `+0x28..+0x30` dele são dados do estado, não botões.
-- Bits do comando de movimento (`+0x10/+0x14/+0x18/+0x20`; comando de teste `cmdbits`): nenhum faz o fantasma pular.
-  **Cuidado:** a varredura de todos os bits de `+0x20` desligou a colisão de um fantasma (caiu pelo chão).
-- Solução atual: no chão o fantasma é movido como a IA (animado). Se o amigo estiver > 0,6 m acima (pulo/voo) ou o
-  fantasma > 2 m abaixo, a altura segue por teleporte. Testado com o bot pulando (`MP_JUMP=3`): o fantasma acompanha
-  o arco 0,38 → 1,75 → 0,4 m.
-- Falta: animação de pulo/voo, ataques e habilidades (precisa achar a função de ação/pulo chamada pela entrada do
-  jogador), objetos quebrados e inimigos.
+- **State change = `0x970800`** (__thiscall(character, type, parameter, ?, subtype), ret 0x10; 297 callers).
+  Stores the new state at `+0x428`, the type at `+0x41C` and the subtype at `+0x420` (write at `0x970B2D`).
+  Type −1 = default (`[character+0x708]`); type 49 (`[0x14E38B0]`) uses the subtype. Factory:
+  `0x964450([0x181D764], type)` returns a descriptor whose `[+0]` is the constructor `(character, parameter)`.
+- Types seen on the player: 15 idle/walking (`0x11E0B9C`), 0 attack (`0x120C404`), 226 Hulk special (`0x116DAFC`),
+  16 jump (`0x11E01A4`), 19 fall/landing (`0x11E0C74`), 17 fall (`0x11E02CC`).
+- `0x9716F0(parameter)` = back to default (`ChangeState([+0x708], parameter, 0, −1)`).
+- **Teleporting returns the character to the default state**: `0xABDDE0` (calls `0x9716F0(6)`), `0xA8CC70`
+  (if `flags & 8`) and `0xBA6630`. Do not teleport the ghost during an action.
+- `ChangeState(0, 0, 0, −1)` does nothing, even on the player: the attack does not come from type 0 with parameter 0.
 
-## 2026-12-14 — ataques e habilidades (em andamento)
+## Attacks and abilities SOLVED
 
-- `[personagem+0x428]` é o **estado atual** e é recriado a cada ação (endereço novo). Classes vistas no P1 (Hulk):
-  parado/andando = vtable `0x11E0B9C` (`+0x28..+0x30` = `00080000 00000000 00040020`); ataque (X) = `0x120C404`
-  (`00880146 00000300 00028000`) seguido de `0x120CFB4` (`00000045 00000100 00800000`).
-- `+0x6C8` do personagem é escrito várias vezes por quadro (`0xC1955C/0xC19579/0xC195A5/0xE8523D`), não serve.
-- Ponto de parada em `personagem+0x428` (todas as threads, comando `watch`) não registrou escrita até agora; os
-  testes ficaram pouco confiáveis com muitas DLLs de teste no mesmo jogo e com o jogo pausando sem foco.
-- Próximo: com o jogo reiniciado e uma DLL só, repetir o `watch` em `+0x428` durante `pad 4000` para achar a função
-  que cria o estado de ataque, e chamá-la no fantasma quando o amigo atacar.
+- Capture with the player attacking (`watchx 970800 p1` + `calls`, which copies 16 bytes of the parameter):
+  the normal attack comes from `0xACE960` (virtual method, no direct callers) with type `[0x14F0AE0]` (= 0) and
+  parameter = a `{u16, u16, u32, target}` block on the stack; e.g. `01810172 00000000 00000000 <target>`.
+  Others: Hulk special = 213 (`[0x14F0BDC]`), 212 (`[0x14FA8B4]`, with a float block), 49 with subtype
+  (0x35/0x4A), 5 (`[0x138088C]`, block with a pointer: not sent).
+- `ChangeState(0, &{01810172, 0, 0, 0}, 0, −1)` on P1 or on a ghost plays the full hit (~2 s).
+- **Sending**: inline detour at `0x970800` (7 bytes: `push −1; push imm32`, chainable). When `ecx` is P1 and the
+  type is not movement (15/16/17/19), it records `{seq, type, sub, 3rd arg, block}`; only the normal attack carries
+  the block, and types with another parameter are not sent. It travels in the `area` field:
+  `lmsh:seq:type:sub:extra:block:d0:d1`.
+- **Receiving**: on every new `seq` it calls `0x970800` on the ghost (attack with the block and target 0, on any
+  character; others only if the ghost is the same character) and does not teleport for 1.5 s.
+- Validated: the bot (`MP_ACTION=0`) makes the ghost punch; 3 attacks + a P1 special reached the bot in order
+  (`MP_SHOW_ACTIONS=1`). Test command `actions 0` turns replay off.
 
-## 2026-12-14 — ataques: máquina de estados do personagem
+## Characters on demand
 
-- **Troca de estado = `0x970800`** (__thiscall(personagem, tipo, parâmetro, ?, subtipo), ret 0x10; 297 chamadores).
-  Grava o estado novo em `+0x428`, o tipo em `+0x41C` e o subtipo em `+0x420` (escrita em `0x970B2D`).
-  Tipo −1 = padrão (`[personagem+0x708]`); tipo 49 (`[0x14E38B0]`) usa o subtipo. Fábrica: `0x964450([0x181D764], tipo)`
-  devolve um descritor cujo `[+0]` é o construtor `(personagem, parâmetro)`.
-- Tipos vistos no jogador: 15 parado/andando (`0x11E0B9C`), 0 ataque (`0x120C404`), 226 especial do Hulk (`0x116DAFC`),
-  16 pulo (`0x11E01A4`), 19 queda/pouso (`0x11E0C74`), 17 queda (`0x11E02CC`).
-- `0x9716F0(parâmetro)` = voltar ao padrão (`TrocarEstado([+0x708], parâmetro, 0, −1)`).
-- **O teleporte devolve o personagem ao estado padrão**: `0xABDDE0` (chama `0x9716F0(6)`), `0xA8CC70`
-  (se `flags & 8`) e `0xBA6630`. Não teleportar o fantasma durante uma ação.
-- `TrocarEstado(0, 0, 0, −1)` não faz nada, nem no próprio jogador: o ataque não nasce do tipo 0 com parâmetro 0.
-  Próximo passo: capturar os argumentos reais (`watchx 970800 <personagem>` + `calls`) durante um ataque do jogador.
-  Nas últimas tentativas o ataque virtual (`pad 4000`) parou de acontecer, então não foi possível capturar.
-- Envio: o campo `buttons` do estado leva a ação (tipo nos 16 bits baixos, subtipo nos altos); o `multiplayer.cpp`
-  não sobrescreve mais `buttons` com o XInput. A repetição no fantasma está **desligada por padrão** (`actions 1`
-  liga para teste). Bot: `MP_ACTION=<tipo>`.
-- Ferramentas de teste novas na DLL: `watch` (todas as threads), `watchx <função> [this]` (ponto de execução que
-  grava quem chama), `calls`, `state <personagem> <tipo> [sub]`, `actions 0|1`.
+- Loading a character: script action `SAction_LoadCharacter` (`0xCD7360`) called with a built context
+  (`RequestCharacterLoad`); owner = WorldOf(P1). Definition lookup: `0x707B40(name, 0)`. Validated with Magneto.
+- The load is asynchronous: `CreateCharacter` already succeeds while the 3D model is still streaming, and a
+  character created in that window stays invisible for good. Ghosts created within a minute of a load request are
+  recreated a few times (6 s, 14 s, 30 s, 54 s).
 
-## 2026-12-14 — ataques e habilidades RESOLVIDOS
+## Broken objects and enemies SOLVED
 
-- Captura com o jogador atacando (`watchx 970800 p1` + `calls`, que agora copia 16 bytes do parâmetro):
-  o ataque comum vem de `0xACE960` (método virtual, sem chamadores diretos) com tipo `[0x14F0AE0]` (= 0) e
-  parâmetro = bloco `{u16, u16, u32, alvo}` na pilha; ex.: `01810172 00000000 00000000 <alvo>`.
-  Outros: especial do Hulk = 213 (`[0x14F0BDC]`), 212 (`[0x14FA8B4]`, com bloco de floats), 49 com subtipo
-  (0x35/0x4A), 5 (`[0x138088C]`, bloco com ponteiro: não é enviado).
-- `TrocarEstado(0, &{01810172, 0, 0, 0}, 0, −1)` no P1 ou num fantasma faz o golpe completo (~2 s).
-- **Envio**: desvio inline em `0x970800` (7 bytes: `push −1; push imm32`, encadeável). Quando `ecx` é o P1 e o tipo
-  não é movimento (15/16/17/19), grava `{seq, tipo, sub, 3º arg, bloco}`; só o ataque comum leva o bloco e tipos com
-  outro parâmetro não são enviados. Vai no campo `area`: `lmsh:seq:tipo:sub:extra:bloco:d0:d1`.
-- **Recepção**: a cada `seq` novo chama `0x970800` no fantasma (ataque com o bloco e alvo 0, em qualquer
-  personagem; os outros só se o fantasma for o mesmo personagem) e não teleporta por 1,5 s.
-- Validado: o bot (`MP_ACTION=0`) faz o fantasma socar; 3 ataques + especial do P1 chegaram em sequência ao bot
-  (`MP_SHOW_ACTIONS=1`). Comando `actions 0` desliga a repetição.
+- Breakable objects: world+0xEC = BlowUpManager (vt 0x12413C4), list at +0x6C (count +0x70), next +0x14,
+  name +0x30, state +0x1C0 (1 = intact, 3 = broken), health (byte) +0x152. The real break is written at 0xDE1C2A
+  inside `0xDE1B30` (hit; vtable slot +0x304, MarvelBlowUp 0x40D040).
+- Calling the hit `vtable+0x304` with (0,0,0,0) breaks active objects (tested: bu_SilverHydrantL; the common
+  hydrants at the same position are inactive variants and refuse, as they would refuse the player's hit).
+  Events `bu|<level>|<name>|<n>`; sending and receiving validated with the bot (`MP_EVENT=bu|...`).
+- Enemies: health = byte `character+0x609` (max `+0x608`, MechCharacterHealthInfo methods 0x11DF824).
+  Death = `DeathContext` (vtable 0x11E014C, factory 0x968580, type at `[0x14E3838]` = 44), entered as at
+  0x4D0660: `ChangeState(44, &{7,0,0,1,attacker}, 1, -1)`. With a null block it threw.
+  Game characters = list 0x1999970 with vtable 0x11E111C, minus P1/P2 and ghosts (`+0x25D` does not mark enemies).
+  Sent when health reaches 0 or death starts within 25 m of P1; the receiver knocks down the closest character with
+  the same base name (without `_N`), up to 6 m away. Validated: local kill sent; a bot event knocked down a
+  Goon_Sandman.
 
-## 2026-12-14 — personagens sob demanda (RESOLVIDO) e objetos quebrados (EM ANDAMENTO)
+## Jump animation, combos and ground height
 
-- Carregar personagem: ação de script `SAction_LoadCharacter` (`0xCD7360`) chamada com contexto montado
-  (`RequestCharacterLoad`); dono = WorldOf(P1). Busca da definição: `0x707B40(nome, 0)`. Validado com Magneto.
-- Objetos quebráveis: mundo+0xEC = BlowUpManager (vt 0x12413C4), lista em +0x6C (qtd +0x70), próximo +0x14,
-  nome +0x30, estado +0x1C0 (1 = inteiro, 3 = quebrado), vida (byte) +0x152. Quebra real gravada em 0xDE1C2A
-  dentro de `0xDE1B30` (golpe; slot de vtable +0x304, MarvelBlowUp 0x40D040). Envio/recepção por evento
-  `bu|<fase>|<nome>|<n>` já implementados (UpdateBlowUps/ApplyRemoteBlowUp), mas chamar o golpe com
-  (0,0,0,0) ainda NÃO quebra (testado em ibu_AguamentiR): falta o atacante/dados do 1º argumento.
-- Inimigos: não iniciado.
+- Jump (state 16) is now sent as an action; on the ghost it does a real jump (16 -> 19/22 landing), validated with
+  the bot `MP_ACTION=16`: it rises ~1.4 m on each jump.
+- Action queue (`g_action_queue`): each action stays in its state for at least 120 ms, so combos arrive complete.
+- Correction teleports with a height difference < 0.6 m keep the ghost's current height (before, it appeared in the
+  air and switched 17/15 several times per second on ramps).
 
-## 2026-12-14 — objetos quebrados e inimigos RESOLVIDOS
+## Safety notes
 
-- Objetos: o golpe `vtable+0x304` com (0,0,0,0) quebra os objetos ativos (testado: bu_SilverHydrantL; os
-  hidrantes comuns na mesma posição são variantes inativas e recusam, como recusariam o golpe do jogador).
-  Envio validado ("quebrados enviados 1") e recepção validada com o bot (`MP_EVENT=bu|...` -> "recebidos 1").
-- Inimigos: vida = byte `personagem+0x609` (máximo `+0x608`, métodos de MechCharacterHealthInfo 0x11DF824).
-  Morte = `DeathContext` (vtable 0x11E014C, fábrica 0x968580, tipo em `[0x14E3838]` = 44), entrado como em
-  0x4D0660: `TrocarEstado(44, &{7,0,0,1,atacante}, 1, -1)`. `kill` mata sem exceção (com bloco nulo dava exceção).
-  Personagens do jogo = lista 0x1999970 com vtable 0x11E111C, menos P1/P2 e fantasmas (`+0x25D` não marca inimigos).
-  Envio quando a vida chega a 0 ou entra em morte a até 25 m do P1; recepção derruba o de mesmo nome base
-  (sem `_N`) mais próximo, até 6 m. Validado: kill local enviado; evento do bot derrubou um Goon_Sandman.
-
-## 2026-12-14 — pulo com animação, golpes seguidos e altura no chão
-
-- Pulo (estado 16) agora é enviado como ação; no fantasma ele faz o pulo de verdade (16 -> 19/22 pouso), validado
-  com o bot `MP_ACTION=16`: sobe até ~1,4 m a cada pulo.
-- Fila de ações (`g_action_queue`): cada ação fica no estado por pelo menos 120 ms, para combos chegarem inteiros.
-- Teleporte de correção com diferença de altura < 0,6 m mantém a altura atual do fantasma (antes ele aparecia no ar
-  e alternava 17/15 várias vezes por segundo em rampas).
-- Conexão: o jogo pode ficar "conectado" numa instância antiga do Render sem ver os outros; reabrir resolve.
+- On the title screen and while loading, the game already has a "P1" (Manhattan loads in the background), but it is
+  not a character in the world. Creating ghosts or loading characters then crashed the game; the mod waits until P1
+  has the character vtable and a non-zero position for 2 s.
+- On process exit, a still-joinable global `std::thread` aborts in its destructor (the OS already killed the
+  thread); the UDP thread is detached in the `atexit` handler.
+- Connection: the game can stay "connected" to an old Render instance without seeing the others; reopening fixes it.

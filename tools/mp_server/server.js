@@ -1,24 +1,24 @@
-// Servidor de salas do multiplayer online do LEGO Marvel Super Heroes PC (Fase 79, 4.0).
-// Node.js puro (sem dependencias): `node server.js` (porta = PORT ou 8080). Serve no Render como "Web Service".
-// So repassa mensagens: cada jogo manda o estado do seu jogador e recebe o dos outros da mesma sala.
-//   cliente -> servidor: j|sala|nome|versao|senha   s|estado   k (mantem viva)   t|hora (ping)   q (saindo)
-//                        L|1 ou L|0 (dono: tranca/destranca)   x|id (dono: expulsa)
-//   servidor -> cliente: w|id   p|id|nome   l|id   s|id|estado   o|id (dono)   L|0/1 (trancada)   e|codigo|texto
-// Salas: ninguem lista as salas; entra quem sabe o codigo (e a senha, se quem criou pos uma). O primeiro a entrar e o
-// dono; se ele sair, o mais antigo vira dono. Expulso nao volta para a mesma sala (pelo IP) enquanto ela existir.
-// Contra quem tenta adivinhar codigos/senhas: limite de entradas e de erros por IP.
+// Room server for the LEGO Marvel Super Heroes PC online multiplayer.
+// Plain Node.js (no dependencies): `node server.js` (port = PORT or 8081). Runs on Render as a "Web Service".
+// It only forwards messages: each game sends its player's state and receives the others' in the same room.
+//   client -> server: j|room|name|version|password   s|state   k (keep alive)   t|time (ping)   q (leaving)
+//                     L|1 or L|0 (owner: lock/unlock)   x|id (owner: kick)
+//   server -> client: w|id   p|id|name   l|id   s|id|state   o|id (owner)   L|0/1 (locked)   e|code|text
+// Rooms: nobody lists rooms; whoever knows the code (and the password, if the creator set one) gets in. The first
+// one in is the owner; if they leave, the oldest becomes owner. Kicked players cannot rejoin (by IP) while it exists.
+// Against code/password guessing: join and error limits per IP.
 'use strict';
 const http = require('http');
 const crypto = require('crypto');
 
 const PORT = Number(process.env.PORT || 8081);
 const MAX_PLAYERS = 16;
-const PROTOCOLS = new Set([3]); // 3 = protocolo LEGO Marvel Super Heroes PC
-const MAX_SOCKETS_PER_IP = 32;     // uma LAN inteira atras do mesmo IP cabe
-const JOINS_PER_MINUTE = 20;       // tentativas de entrar por IP
-const FAILS_TO_BLOCK = 8;          // erros (senha, trancada, expulso) em 10 min -> IP bloqueado 10 min
-const rooms = new Map(); // sala -> { next, clients: Map(id -> client), owner, locked, pass, banned: Set(ip) }
-const ips = new Map();   // ip -> { sockets, joins: [horas], fails: [horas], blockedUntil }
+const PROTOCOLS = new Set([3]); // 3 = LEGO Marvel Super Heroes PC protocol
+const MAX_SOCKETS_PER_IP = 32;     // a whole LAN behind the same IP fits
+const JOINS_PER_MINUTE = 20;       // join attempts per IP
+const FAILS_TO_BLOCK = 8;          // errors (password, locked, kicked) in 10 min -> IP blocked for 10 min
+const rooms = new Map(); // room -> { next, clients: Map(id -> client), owner, locked, pass, banned: Set(ip) }
+const ips = new Map();   // ip -> { sockets, joins: [times], fails: [times], blockedUntil }
 
 function frame(text) {
   const data = Buffer.from(text, 'utf8');
@@ -59,7 +59,7 @@ function recent(list, ms) {
 
 function hashPass(pass) { return crypto.createHash('sha256').update('lmshpc-mp-v3|' + pass).digest(); }
 
-// Recusa a entrada; os erros que alguem tentando adivinhar comete contam para bloquear o IP.
+// Refuses the join; the errors of someone guessing count towards blocking the IP.
 function refuse(client, code, text, counts) {
   if (counts) {
     const info = ipInfo(client.ip);
@@ -67,7 +67,7 @@ function refuse(client, code, text, counts) {
     if (recent(info.fails, 10 * 60000) >= FAILS_TO_BLOCK) info.blockedUntil = Date.now() + 10 * 60000;
   }
   send(client, 'e|' + code + '|' + text);
-  setTimeout(() => leave(client), 200); // da tempo de a mensagem chegar
+  setTimeout(() => leave(client), 200); // gives the message time to arrive
 }
 
 function setOwner(room, id) {
@@ -89,13 +89,13 @@ function leave(client) {
     } else if (room.owner === client.id || !room.clients.has(room.owner)) {
       const remaining = [...room.clients.keys()];
       if (remaining.length > 0) {
-        setOwner(room, Math.min(...remaining)); // o mais antigo vira dono
+        setOwner(room, Math.min(...remaining)); // the oldest becomes owner
       }
     }
   }
-  // fecha como manda o WebSocket (quadro de fechamento): o proxy do Render so repassa o fim da conexao assim; sem
-  // ele o outro lado so percebia ~20 s depois
-  try { client.socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8])); } catch (e) { /* ja fechada */ }
+  // close the WebSocket way (close frame): Render's proxy only forwards the end of the connection like this; without
+  // it the other side only noticed ~20 s later
+  try { client.socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8])); } catch (e) { /* already closed */ }
   setTimeout(() => client.socket.destroy(), 1000);
 }
 
@@ -110,7 +110,7 @@ function join(client, text) {
   if (!key) { refuse(client, 'sala', 'sala vazia', false); return; }
   const secret = clean(pass, 64);
   let room = rooms.get(key);
-  if (!room) { // quem cria a sala escolhe a senha (vazia = sem senha)
+  if (!room) { // whoever creates the room picks the password (empty = none)
     room = { next: 1, clients: new Map(), owner: 0, locked: false, pass: secret ? hashPass(secret) : null, banned: new Set() };
     rooms.set(key, room);
   } else {
@@ -132,14 +132,14 @@ function join(client, text) {
     send(client, 'o|' + room.owner);
   }
   send(client, 'L|' + (room.locked ? 1 : 0));
-  console.log(new Date().toISOString(), 'sala +', client.name, '(' + room.clients.size + ')'); // o codigo nao vai para o log
+  console.log(new Date().toISOString(), 'sala +', client.name, '(' + room.clients.size + ')'); // the code is not logged
 }
 
 function onMessage(client, text) {
   client.last = Date.now();
   const kind = text[0];
-  if (kind === 't') { send(client, text.slice(0, 40)); return; } // ping: volta para quem mandou (latencia)
-  if (kind === 'q') { leave(client); return; } // saindo (o proxy do Render nao repassa o fechamento da conexao)
+  if (kind === 't') { send(client, text.slice(0, 40)); return; } // ping: goes back to the sender (latency)
+  if (kind === 'q') { leave(client); return; } // leaving (Render's proxy does not forward the connection close)
   if (kind === 'j') { if (!client.room) join(client, text); return; }
   const room = client.room && rooms.get(client.room);
   if (!room) return;
@@ -197,7 +197,7 @@ function onData(client, chunk) {
   }
 }
 
-// IP de quem conecta: no Render vem do proxy (primeiro de x-forwarded-for)
+// client IP: on Render it comes from the proxy (first entry of x-forwarded-for)
 function clientIp(req) {
   const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return fwd || req.socket.remoteAddress || '?';
@@ -225,11 +225,11 @@ server.on('upgrade', (req, socket) => {
   socket.on('data', (chunk) => onData(client, chunk));
   socket.on('close', () => leave(client));
   socket.on('error', () => leave(client));
-  setTimeout(() => { if (!client.room && !client.closed) leave(client); }, 30000); // conectou e nao entrou em sala
+  setTimeout(() => { if (!client.room && !client.closed) leave(client); }, 30000); // connected but never joined a room
 });
 
-// Quem sumiu: o proxy do Render nao avisa quando a conexao cai, entao vale o silencio. O jogo manda um ping por
-// segundo (e o estado 30 vezes por segundo); 12 s sem nada = saiu.
+// Who vanished: Render's proxy does not report dropped connections, so silence counts. The game sends a ping every
+// second (and its state 30 times per second); 12 s with nothing = left.
 setInterval(() => {
   const now = Date.now();
   for (const room of rooms.values()) {
@@ -237,12 +237,12 @@ setInterval(() => {
   }
 }, 3000);
 
-setInterval(() => { // ping (o proxy do Render fecha conexoes paradas)
+setInterval(() => { // ping (Render's proxy closes idle connections)
   const now = Date.now();
   for (const room of rooms.values()) {
     for (const c of room.clients.values()) c.socket.write(Buffer.from([0x89, 0]));
   }
-  for (const [ip, info] of ips) { // esquece IPs parados
+  for (const [ip, info] of ips) { // forget idle IPs
     recent(info.joins, 60000);
     recent(info.fails, 10 * 60000);
     if (!info.sockets && !info.joins.length && !info.fails.length && info.blockedUntil < now) ips.delete(ip);

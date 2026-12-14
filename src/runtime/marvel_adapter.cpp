@@ -32,8 +32,8 @@ std::mutex g_mutex;
 
 struct Vec3 { float x, y, z; };
 
-// Leituras/escritas protegidas: o jogo pode liberar o objeto entre a leitura do
-// ponteiro e o acesso (troca de fase, personagem removido).
+// Guarded reads/writes: the game may free the object between reading the
+// pointer and the access (level change, character removed).
 bool ReadU32(std::uintptr_t address, std::uint32_t* out) {
     __try {
         *out = *reinterpret_cast<volatile std::uint32_t*>(address);
@@ -82,7 +82,7 @@ bool Plausible(const Vec3& v) {
            std::fabs(v.x) < 1e6f && std::fabs(v.y) < 1e6f && std::fabs(v.z) < 1e6f;
 }
 
-// Jogador válido = ponteiro não nulo, vtable dentro do executável, posição finita.
+// Valid player = non-null pointer, vtable inside the executable, finite position.
 std::uintptr_t Player(int index) {
     if (!g_ready) return 0;
     std::uint32_t player = 0, vtable = 0;
@@ -112,7 +112,7 @@ bool CopyText(std::uintptr_t text, char* buffer, int size) {
     }
 }
 
-// Nome da definição do personagem: [personagem+0x1C0]+0xC (ex.: "IronManM6", "Hulk"), aceito por TypeByName.
+// Character definition name: [character+0x1C0]+0xC (e.g. "IronManM6", "Hulk"), accepted by TypeByName.
 std::string CharacterName(std::uintptr_t character) {
     std::uint32_t holder = 0, text = 0;
     if (!character || !ReadU32(character + 0x1C0, &holder) || holder < 0x10000) return {};
@@ -125,7 +125,7 @@ std::string CharacterName(std::uintptr_t character) {
     return buffer;
 }
 
-std::string LevelKey(); // definida perto dos comandos de teste
+std::string LevelKey(); // defined near the test commands
 
 std::string Hex(std::uintptr_t v) {
     char text[16];
@@ -141,16 +141,16 @@ std::string Pos(const Vec3& v) {
 
 
 // ---------------------------------------------------------------------------
-// Funções nativas desta build (VA com base 0x400000; ver docs/REVERSE_ENGINEERING.md).
-constexpr std::uintptr_t kVaCharTypeManager = 0x181D744; // ponteiro global do gerenciador de tipos
-constexpr std::uintptr_t kVaTypeByName = 0xB74A20;       // short __thiscall(mgr, const char* nome)
-constexpr std::uintptr_t kVaWorldOf = 0x7AC490;          // void* __thiscall(objeto)
-constexpr std::uintptr_t kVaCreateCharacter = 0xE3EB10;  // void* __cdecl(mundo, tipo, pos*, angulo16, nome*, flags)
-constexpr std::uintptr_t kVaCurrentLevel = 0x19ADDD4;    // int: índice da fase atual (escrito em 0xBAEA41)
-constexpr std::uintptr_t kVaLevelTable = 0x19AF76C;      // ponteiro para as definições de fase (passo 0x2AC, caminho em +0)
-constexpr std::uintptr_t kVaLevelCount = 0x19AF770;      // número de fases (44 nesta build)
-constexpr std::uintptr_t kVaTeleport = 0xABD900;         // void __cdecl(personagem, float pos[4], angulo16, flags)
-constexpr int kTeleportFlags = 0x59D;                     // valor usado pelo próprio jogo em 0x9478D0
+// Native functions of this build (VA with base 0x400000; see docs/REVERSE_ENGINEERING.md).
+constexpr std::uintptr_t kVaCharTypeManager = 0x181D744; // global pointer to the type manager
+constexpr std::uintptr_t kVaTypeByName = 0xB74A20;       // short __thiscall(mgr, const char* name)
+constexpr std::uintptr_t kVaWorldOf = 0x7AC490;          // void* __thiscall(object)
+constexpr std::uintptr_t kVaCreateCharacter = 0xE3EB10;  // void* __cdecl(world, type, pos*, angle16, name*, flags)
+constexpr std::uintptr_t kVaCurrentLevel = 0x19ADDD4;    // int: current level index (written at 0xBAEA41)
+constexpr std::uintptr_t kVaLevelTable = 0x19AF76C;      // pointer to the level definitions (stride 0x2AC, path at +0)
+constexpr std::uintptr_t kVaLevelCount = 0x19AF770;      // number of levels (44 in this build)
+constexpr std::uintptr_t kVaTeleport = 0xABD900;         // void __cdecl(character, float pos[4], angle16, flags)
+constexpr int kTeleportFlags = 0x59D;                     // value the game itself uses at 0x9478D0
 
 std::uintptr_t Rebase(std::uintptr_t va) { return g_base + va - 0x400000; }
 
@@ -179,11 +179,11 @@ bool CallWorldOf(std::uintptr_t object, std::uintptr_t* out) {
     }
 }
 
-// --- Carregar personagem sob demanda: a ação de script "LoadCharacter" (SAction_LoadCharacter, 0xCD7360) ---
-// Ela lê do contexto: [[ctx+0xC]+0xC] = dono (precisa de +0x5C4 != 0; o carregador fica em +0x630) e o nome
-// pelo argumento [ctx+0x2C][byte ctx+0x31 - 1]+0x14 -> índice na tabela [ctx+0x1C] (12 bytes por item) -> +0x18.
+// --- Load a character on demand: the "LoadCharacter" script action (SAction_LoadCharacter, 0xCD7360) ---
+// It reads from the context: [[ctx+0xC]+0xC] = owner (needs +0x5C4 != 0; the loader is at +0x630) and the name
+// from the argument [ctx+0x2C][byte ctx+0x31 - 1]+0x14 -> index in the table [ctx+0x1C] (12 bytes per item) -> +0x18.
 constexpr std::uintptr_t kVaScriptLoadCharacter = 0xCD7360;
-constexpr std::uintptr_t kVaFindCharDef = 0x707B40; // CharDef* __cdecl(nome, 0)
+constexpr std::uintptr_t kVaFindCharDef = 0x707B40; // CharDef* __cdecl(name, 0)
 
 bool CallFindCharDef(const char* name, std::uintptr_t* out) {
     __try {
@@ -205,14 +205,14 @@ bool CallScriptLoad(void* ctx) {
     }
 }
 
-// Pede ao jogo que carregue o personagem (assíncrono). owner = WorldOf de um personagem da fase.
+// Asks the game to load the character (asynchronous). owner = WorldOf of a character in the level.
 bool RequestCharacterLoad(std::uintptr_t owner, const char* name) {
-    std::uint32_t argument[8] = {};          // +0x18 = nome
+    std::uint32_t argument[8] = {};          // +0x18 = name
     argument[6] = reinterpret_cast<std::uint32_t>(name);
     std::uint32_t table[3] = {reinterpret_cast<std::uint32_t>(argument), 0, 0};
-    std::uint32_t node[8] = {};              // +0x14 = índice 0
+    std::uint32_t node[8] = {};              // +0x14 = index 0
     std::uint32_t nodes[1] = {reinterpret_cast<std::uint32_t>(node)};
-    std::uint32_t holder[8] = {};            // +0xC = dono
+    std::uint32_t holder[8] = {};            // +0xC = owner
     holder[3] = static_cast<std::uint32_t>(owner);
     std::uint8_t ctx[0x40] = {};
     *reinterpret_cast<std::uint32_t*>(ctx + 0x0C) = reinterpret_cast<std::uint32_t>(holder);
@@ -232,27 +232,27 @@ bool CallCreate(std::uintptr_t world, int type, const float* pos, int angle, std
     }
 }
 
-// Movimento como a IA faz (0x4D0790): velocidade pedida + comando de movimento aplicado ao controlador.
-constexpr std::uintptr_t kVaSetWantedVelocity = 0x940350; // void __thiscall(personagem, const float v[4])
-constexpr std::uintptr_t kVaInitMoveInput = 0x4AC070;     // void __thiscall(comando, controlador)
-constexpr std::uintptr_t kVaApplyMoveInput = 0x97BE70;    // void __thiscall(controlador, comando)
-constexpr unsigned kControllerOffset = 0x428;             // [personagem+0x428]: controlador (+0x70 = personagem)
+// Movement the way the AI does it (0x4D0790): requested velocity + movement command applied to the controller.
+constexpr std::uintptr_t kVaSetWantedVelocity = 0x940350; // void __thiscall(character, const float v[4])
+constexpr std::uintptr_t kVaInitMoveInput = 0x4AC070;     // void __thiscall(command, controller)
+constexpr std::uintptr_t kVaApplyMoveInput = 0x97BE70;    // void __thiscall(controller, command)
+constexpr unsigned kControllerOffset = 0x428;             // [character+0x428]: controller (+0x70 = character)
 using SetWantedFn = void(__thiscall*)(void*, const float*);
 using InitInputFn = void(__thiscall*)(void*, void*);
 using ApplyInputFn = void(__thiscall*)(void*, void*);
 
-// Teste: bits extras no comando de movimento (comando "cmdbits <offset> <hex> <quadros>").
+// Test: extra bits in the movement command (command "cmdbits <offset> <hex> <frames>").
 unsigned g_cmd_offset = 0x20, g_cmd_bits = 0, g_cmd_frames = 0;
 
-// Troca de estado/ação (0x970800, método virtual +0x104 do personagem): TrocarEstado(tipo, parâmetro, ?, subtipo).
-// Tipos vistos: 15 parado/andando, 0 ataque, 16 pulo, 19 queda/pouso, 226 especial do Hulk.
+// State/action change (0x970800, the character's virtual method +0x104): ChangeState(type, parameter, ?, subtype).
+// Types seen: 15 idle/walking, 0 attack, 16 jump, 19 fall/landing, 226 Hulk special.
 constexpr std::uintptr_t kVaChangeState = 0x970800;
 constexpr unsigned kStateTypeOffset = 0x41C, kStateSubOffset = 0x420;
 constexpr int kDefaultState = 15;
-constexpr std::uintptr_t kVaAttackStateType = 0x14F0AE0; // número do estado de ataque (registrado na carga)
+constexpr std::uintptr_t kVaAttackStateType = 0x14F0AE0; // attack state number (registered at load)
 
-// Estados de movimento: o fantasma já os reproduz pela posição/velocidade (parado/andando, queda, pouso).
-// O pulo (16) é enviado como ação para o fantasma fazer a animação de pulo.
+// Movement states: the ghost already reproduces them from position/velocity (idle/walking, falling, landing).
+// The jump (16) is sent as an action so the ghost plays the jump animation.
 bool IsMovementState(int type) { return type == 15 || type == 17 || type == 19; }
 using ChangeStateFn = void(__thiscall*)(void*, int, int, int, int);
 
@@ -265,8 +265,8 @@ bool CallChangeState(std::uintptr_t character, int type, int sub, int extra = 0)
     }
 }
 
-// --- Ações do jogador local: desvio em TrocarEstado (0x970800) grava cada ação do P1 com seus dados ---
-// Início da função: push -1 (6A FF) + push imm32 (68 ...) = 7 bytes, já relocados na memória.
+// --- Local player actions: a detour on ChangeState (0x970800) records each P1 action with its data ---
+// Function start: push -1 (6A FF) + push imm32 (68 ...) = 7 bytes, already relocated in memory.
 struct LocalAction {
     unsigned seq = 0;
     int type = -1, sub = -1;
@@ -274,10 +274,10 @@ struct LocalAction {
     int extra = 0;
     std::uint32_t d0 = 0, d1 = 0;
 };
-volatile std::uintptr_t g_local_player = 0; // P1 atual (atualizado a cada quadro)
-LocalAction g_local_action;                 // escrito só na thread do jogo
-std::deque<LocalAction> g_action_queue;     // ações ainda não mostradas na rede (thread do jogo)
-LocalAction g_sent_action;                  // ação que está indo no estado agora
+volatile std::uintptr_t g_local_player = 0; // current P1 (updated every frame)
+LocalAction g_local_action;                 // written only on the game thread
+std::deque<LocalAction> g_action_queue;     // actions not yet shown to the network (game thread)
+LocalAction g_sent_action;                  // action currently going out in the state
 ULONGLONG g_sent_action_at = 0;
 void* g_state_resume = nullptr;
 bool g_state_hooked = false;
@@ -293,7 +293,7 @@ void ReadBlock(const std::uint32_t* block, std::uint32_t* d0, std::uint32_t* d1,
 }
 
 void __stdcall OnStateChange(std::uintptr_t self, int type, const std::uint32_t* param, int extra, int sub) {
-    // Movimento (parado, pulo, queda) não conta: senão a volta ao normal apaga o golpe antes de ir para a rede.
+    // Movement (idle, jump, fall) does not count: otherwise going back to normal erases the hit before it is sent.
     if (!self || self != g_local_player || type < 0 || IsMovementState(type)) return;
     LocalAction next;
     next.seq = g_local_action.seq + 1;
@@ -301,28 +301,28 @@ void __stdcall OnStateChange(std::uintptr_t self, int type, const std::uint32_t*
     next.sub = sub;
     next.extra = extra;
     next.has_param = param != nullptr;
-    // O ataque comum (tipo [0x14F0AE0], vindo de 0xACE960) leva um bloco {u16, u16, u32, alvo}; o alvo não vale na rede.
+    // The normal attack (type [0x14F0AE0], from 0xACE960) carries a {u16, u16, u32, target} block; the target is not valid over the network.
     std::uint32_t attack_type = 0;
     if (param && ReadU32(Rebase(kVaAttackStateType), &attack_type) && static_cast<int>(attack_type) == type)
         ReadBlock(param, &next.d0, &next.d1, &next.has_block);
     g_local_action = next;
     g_action_queue.push_back(next);
-    if (g_action_queue.size() > 8) g_action_queue.pop_front(); // golpes seguidos: guarda os últimos
+    if (g_action_queue.size() > 8) g_action_queue.pop_front(); // combos: keep the latest ones
 }
 
 __declspec(naked) void StateChangeStub() {
     __asm {
         pushad
         pushfd
-        mov eax, [esp + 36 + 16] // subtipo (4º argumento)
+        mov eax, [esp + 36 + 16] // subtype (4th argument)
         push eax
-        mov eax, [esp + 40 + 12] // 3º argumento
+        mov eax, [esp + 40 + 12] // 3rd argument
         push eax
-        mov eax, [esp + 44 + 8]  // parâmetro (2º argumento)
+        mov eax, [esp + 44 + 8]  // parameter (2nd argument)
         push eax
-        mov eax, [esp + 48 + 4]  // tipo (1º argumento)
+        mov eax, [esp + 48 + 4]  // type (1st argument)
         push eax
-        push ecx                 // personagem
+        push ecx                 // character
         call OnStateChange
         popfd
         popad
@@ -333,7 +333,7 @@ __declspec(naked) void StateChangeStub() {
 bool InstallStateHook() {
     if (g_state_hooked) return true;
     auto* target = reinterpret_cast<std::uint8_t*>(Rebase(kVaChangeState));
-    const bool chained = target[0] == 0xE9; // outra cópia da DLL já desviou
+    const bool chained = target[0] == 0xE9; // another copy of the DLL already detoured it
     if (!chained && (target[0] != 0x6A || target[1] != 0xFF || target[2] != 0x68)) return false;
     auto* trampoline = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!trampoline) return false;
@@ -364,7 +364,7 @@ bool InstallStateHook() {
     return true;
 }
 
-// Ações com dados (ataque): o parâmetro aponta para um bloco {u16, u16, u32, alvo}.
+// Actions with data (attack): the parameter points to a {u16, u16, u32, target} block.
 bool CallChangeStateBlock(std::uintptr_t character, int type, std::uint32_t* block) {
     __try {
         reinterpret_cast<void(__thiscall*)(void*, int, void*, int, int)>(Rebase(kVaChangeState))(
@@ -414,39 +414,39 @@ bool CallTeleport(std::uintptr_t character, const Vec3& pos, int angle, int flag
 
 
 // ---------------------------------------------------------------------------
-// Fantasmas: um personagem extra por jogador remoto, igual ao LEGO Dimensions (sem co-op).
+// Ghosts: one extra character per remote player, as in LEGO Dimensions (no co-op).
 struct RemoteTarget {
     Vec3 pos{};
-    std::string name; // nick (aparece em cima do personagem)
-    std::string level; // "índice:caminho" da fase do jogador remoto
+    std::string name; // nickname (shown above the character)
+    std::string level; // "index:path" of the remote player's level
     std::string character;
-    int angle = 0; // direção 0..0xFFFF (campo +0x94 do personagem)
+    int angle = 0; // facing 0..0xFFFF (character field +0x94)
     float vel_x = 0.0f, vel_z = 0.0f;
     unsigned action_seq = 0;
     bool action_block = false;
     int action_extra = 0;
     std::uint32_t action_d0 = 0, action_d1 = 0;
-    int action = -1, action_sub = -1; // tipo do estado atual do amigo (+0x41C) e subtipo (+0x420) // velocidade no chão (+0x320/+0x328): é ela que liga a animação de andar
+    int action = -1, action_sub = -1; // friend's current state type (+0x41C) and subtype (+0x420); ground velocity (+0x320/+0x328) drives the walk animation
     ULONGLONG updated = 0;
 };
 struct Ghost {
-    std::uintptr_t object = 0; // objeto do personagem (mesma classe do P1)
-    std::string wanted;        // personagem pedido pelo jogador remoto
-    std::string shown;         // personagem realmente criado (pode ser o substituto)
+    std::uintptr_t object = 0; // character object (same class as P1)
+    std::string wanted;        // character the remote player asked for
+    std::string shown;         // character actually created (may be the stand-in)
     Vec3 last_sent{};
     int last_angle = -1;
     unsigned last_action_seq = 0;
-    ULONGLONG action_until = 0; // durante a ação o fantasma não é teleportado (o teleporte cancela a ação)
+    ULONGLONG action_until = 0; // during an action the ghost is not teleported (teleporting cancels the action)
     ULONGLONG last_teleport = 0;
-    ULONGLONG retry_at = 0;    // substituto em uso: quando tentar de novo o personagem certo
-    ULONGLONG refresh_at = 0;  // criado logo após pedir o carregamento: o modelo ainda não tinha chegado
+    ULONGLONG retry_at = 0;    // stand-in in use: when to retry the right character
+    ULONGLONG refresh_at = 0;  // created right after requesting the load: the model had not arrived yet
     int refreshes = 0;
     bool hidden = false;
 };
 
-std::map<int, RemoteTarget> g_targets; // protegido por g_mutex (escrito pela thread da rede)
-std::map<int, Ghost> g_ghosts;         // só a thread do jogo
-std::vector<Ghost> g_pool;             // personagens escondidos para reaproveitar
+std::map<int, RemoteTarget> g_targets; // guarded by g_mutex (written by the network thread)
+std::map<int, Ghost> g_ghosts;         // game thread only
+std::vector<Ghost> g_pool;             // hidden characters kept for reuse
 
 bool IsGhostObject(std::uintptr_t object) {
     for (const auto& [peer, ghost] : g_ghosts) if (ghost.object == object) return true;
@@ -459,21 +459,21 @@ ULONGLONG g_next_create = 0;
 unsigned g_created = 0, g_teleports = 0, g_failures = 0, g_actions = 0;
 
 constexpr std::size_t kMaxGhosts = 15;
-// Testes de animação (comandos "ghostmode" e "poke"): 0 = só teleporte, 1 = teleporte + velocidade,
-// 2 = velocidade e teleporte só quando longe (> 1,5 m), 3 = movido como a IA (padrão: anda com animação).
+// Animation tests (commands "ghostmode" and "poke"): 0 = teleport only, 1 = teleport + velocity,
+// 2 = velocity, teleport only when far (> 1.5 m), 3 = moved like the AI (default: walks with animation).
 int g_ghost_mode = 3;
-bool g_sync_actions = true; // repetir ações do amigo no fantasma (comando "actions 0" desliga)
-std::vector<std::pair<unsigned, float>> g_pokes; // escritos em todo fantasma a cada quadro
+bool g_sync_actions = true; // replay the friend's actions on the ghost (command "actions 0" turns it off)
+std::vector<std::pair<unsigned, float>> g_pokes; // written on every ghost every frame
 constexpr float kHiddenDepth = -10000.0f;
 const char* const kFallbackCharacters[] = {"Hulk", "SpiderMan", "Shield_Drone"};
 
-constexpr std::uintptr_t kVaActiveCharacters = 0x1999970; // lista dos personagens ativos na fase
-constexpr unsigned kAngleOffset = 0x94;                     // u16: direção do personagem (0x4000 = 90°)
-constexpr unsigned kWantedVelocity = 0x300; // velocidade pedida pelo controle (x, y, z, 1), máx. ~2,5
-constexpr unsigned kVelocity = 0x320;       // velocidade real; a animação andar/correr segue esta
+constexpr std::uintptr_t kVaActiveCharacters = 0x1999970; // list of the active characters in the level
+constexpr unsigned kAngleOffset = 0x94;                     // u16: character facing (0x4000 = 90°)
+constexpr unsigned kWantedVelocity = 0x300; // velocity requested by the controller (x, y, z, 1), max ~2.5
+constexpr unsigned kVelocity = 0x320;       // actual velocity; the walk/run animation follows it
 constexpr float kAngleToRadians = 6.28318530718f / 65536.0f;
 
-// Um personagem escondido muito abaixo do mapa sai desta lista e o teleporte dele passa a falhar.
+// A character hidden far below the map leaves this list and teleporting it starts to fail.
 bool InActiveList(std::uintptr_t object) {
     for (unsigned i = 0; i < 64; ++i) {
         std::uint32_t entry = 0;
@@ -494,10 +494,10 @@ bool GhostAlive(const Ghost& ghost, std::uint32_t player_vtable) {
     return ghost.object && ReadU32(ghost.object, &vt) && vt == player_vtable;
 }
 
-std::map<std::string, ULONGLONG> g_load_requested; // personagem -> quando pedimos o carregamento
+std::map<std::string, ULONGLONG> g_load_requested; // character -> when we asked for it to load
 unsigned g_loads = 0;
-// Personagem pedido há pouco: o jogo já cria o objeto, mas o modelo 3D ainda está chegando e quem nasce antes
-// fica invisível para sempre. Esses fantasmas são recriados algumas vezes nos segundos seguintes.
+// Character requested a moment ago: the game already creates the object, but the 3D model is still arriving and
+// anything created before that stays invisible for good. Those ghosts are recreated a few times in the next seconds.
 bool RecentlyLoaded(const std::string& name) {
     const auto it = g_load_requested.find(name);
     return it != g_load_requested.end() && GetTickCount64() - it->second < 60000;
@@ -514,9 +514,9 @@ std::uintptr_t CreateGhost(std::uintptr_t world, const RemoteTarget& target, std
         if (!CallTypeByName(name.c_str(), &type) || type < 0) continue;
         const float pos[16] = {target.pos.x, target.pos.y, target.pos.z, 1.0f};
         std::uintptr_t handle = 0;
-        if (!CallCreate(world, type, pos, 0, &handle) || !handle) { // 0 = personagem não carregado na fase
+        if (!CallCreate(world, type, pos, 0, &handle) || !handle) { // 0 = character not loaded in the level
             if (name == target.character) {
-                // Pede ao jogo que carregue o personagem do amigo; enquanto isso usa o substituto.
+                // Ask the game to load the friend's character; use the stand-in meanwhile.
                 const ULONGLONG now = GetTickCount64();
                 auto& last = g_load_requested[name];
                 if (last == 0 || now - last > 5000) {
@@ -533,7 +533,7 @@ std::uintptr_t CreateGhost(std::uintptr_t world, const RemoteTarget& target, std
         if (g_log) g_log("Fantasma criado: " + name + " em " + Pos(target.pos) + " objeto " + Hex(handle - 0x248));
         ++g_created;
         if (shown) *shown = name;
-        return handle - 0x248; // CreateCharacter devolve personagem+0x248
+        return handle - 0x248; // CreateCharacter returns character+0x248
     }
     ++g_failures;
     return 0;
@@ -548,8 +548,8 @@ void Hide(Ghost& ghost) {
     ghost.hidden = true;
 }
 
-// O jogador está mesmo jogando? Na tela inicial/menus o jogo já tem um "P1" (Manhattan carrega ao fundo), mas
-// ele não é um personagem no mapa: criar fantasmas ou carregar personagens nessa hora derruba o jogo.
+// Is the player really playing? On the title screen/menus the game already has a "P1" (Manhattan loads in the
+// background), but it is not a character in the world: creating ghosts or loading characters then crashes the game.
 ULONGLONG g_in_world_since = 0;
 bool g_world_ready = false;
 bool CheckLocalInWorld(std::uintptr_t p1) {
@@ -585,7 +585,7 @@ void UpdateGhosts() {
     ReadU32(p1, &player_vtable);
     std::uintptr_t world = 0;
     if (!CallWorldOf(p1, &world) || !world) return;
-    if (world != g_world) { // fase nova: o jogo já descartou os personagens da anterior
+    if (world != g_world) { // new level: the game already discarded the previous level's characters
         if (g_world && g_log) g_log("Troca de fase: fantasmas serão recriados.");
         g_ghosts.clear();
         g_pool.clear();
@@ -597,7 +597,7 @@ void UpdateGhosts() {
         std::lock_guard<std::mutex> lock(g_mutex);
         targets = g_targets;
     }
-    // Só aparecem os jogadores que estão na mesma fase; os outros ficam escondidos.
+    // Only players in the same level appear; the others stay hidden.
     const std::string level = LevelKey();
     if (level != g_level) {
         if (g_log) g_log("Fase atual: " + (level.empty() ? std::string("(carregando)") : level));
@@ -609,7 +609,7 @@ void UpdateGhosts() {
     }
     const ULONGLONG now = GetTickCount64();
 
-    // Quem saiu da sala: esconde e guarda para reaproveitar.
+    // Who left the room: hide and keep for reuse.
     for (auto it = g_ghosts.begin(); it != g_ghosts.end();) {
         if (!targets.count(it->first)) {
             if (GhostAlive(it->second, player_vtable)) {
@@ -631,7 +631,7 @@ void UpdateGhosts() {
         if (found == g_ghosts.end()) {
             if (g_ghosts.size() >= kMaxGhosts || now < g_next_create) continue;
             Ghost ghost;
-            for (auto it = g_pool.begin(); it != g_pool.end();) { // reaproveita um escondido, de preferência o mesmo personagem
+            for (auto it = g_pool.begin(); it != g_pool.end();) { // reuse a hidden one, preferably the same character
                 if (!GhostAlive(*it, player_vtable) || !InActiveList(it->object)) { it = g_pool.erase(it); continue; }
                 if (!ghost.object || it->shown == target.character) ghost = *it;
                 ++it;
@@ -642,7 +642,7 @@ void UpdateGhosts() {
             }
             if (!ghost.object || (ghost.shown != target.character && g_pool.size() + g_ghosts.size() < kMaxGhosts)) {
                 std::string shown;
-                g_next_create = now + 500; // no máximo uma criação a cada meio segundo
+                g_next_create = now + 500; // at most one creation every half second
                 const std::uintptr_t created = CreateGhost(world, target, &shown);
                 if (created) {
                     if (ghost.object) g_pool.push_back(ghost);
@@ -663,7 +663,7 @@ void UpdateGhosts() {
         } else if (now >= g_next_create &&
                    (found->second.wanted != target.character ||
                     (found->second.shown != target.character && now >= found->second.retry_at))) {
-            // O amigo trocou de personagem (ou o certo terminou de carregar): cria o novo e esconde o antigo.
+            // The friend changed character (or the right one finished loading): create the new one and hide the old one.
             const bool retry = found->second.wanted == target.character;
             found->second.wanted = target.character;
             found->second.retry_at = now + 1500;
@@ -681,7 +681,7 @@ void UpdateGhosts() {
                 if (RecentlyLoaded(shown)) replacement.refresh_at = now + 6000;
                 found->second = replacement;
             } else if (created) {
-                Ghost extra; // mesmo personagem de antes: guarda o novo escondido
+                Ghost extra; // same character as before: keep the new one hidden
                 extra.object = created;
                 extra.shown = shown;
                 Hide(extra);
@@ -697,7 +697,7 @@ void UpdateGhosts() {
             ++old.refreshes;
             old.refresh_at = old.refreshes < 4 ? now + 8000u * old.refreshes : 0;
             if (created && shown == old.shown) {
-                Ghost stale = old; // o antigo (talvez sem modelo) some de vista e não volta para a reserva
+                Ghost stale = old; // the old one (maybe without a model) disappears and does not go back to the pool
                 Hide(stale);
                 old.object = created;
                 old.last_teleport = 0;
@@ -719,10 +719,10 @@ void UpdateGhosts() {
             WriteFloat(ghost.object + kVelocity + 8, target.vel_z);
         }
         for (const auto& [offset, value] : g_pokes) WriteFloat(ghost.object + offset, value);
-        // Ações (ataque, pulo, especial...): repete no fantasma quando o estado do amigo muda.
-        // Ações (ataque, especial...): repete no fantasma cada ação nova do amigo (número de sequência).
+        // Actions (attack, jump, special...): replay on the ghost when the friend's state changes.
+        // Actions (attack, special...): replay on the ghost each new action of the friend (sequence number).
         if (g_sync_actions && target.action_seq != 0 && target.action_seq != ghost.last_action_seq) {
-            const bool first = ghost.last_action_seq == 0; // ao aparecer, não repete a ação antiga
+            const bool first = ghost.last_action_seq == 0; // when it appears, do not replay the old action
             ghost.last_action_seq = target.action_seq;
             const bool same_character = ghost.shown == target.character;
             if (!first && !IsMovementState(target.action) && (same_character || target.action_block)) {
@@ -742,7 +742,7 @@ void UpdateGhosts() {
             }
         }
         if (g_ghost_mode == 3) {
-            // Corrige a deriva puxando para a posição recebida, além da velocidade do amigo.
+            // Fix drift by pulling towards the received position, on top of the friend's velocity.
             Vec3 here{};
             float vx = target.vel_x, vz = target.vel_z;
             if (ReadVec(ghost.object + g_options.position_offset, &here)) {
@@ -755,7 +755,7 @@ void UpdateGhosts() {
         const bool is_far = !ReadVec(ghost.object + g_options.position_offset, &current) ||
                          (current.x - target.pos.x) * (current.x - target.pos.x) +
                                  (current.z - target.pos.z) * (current.z - target.pos.z) > 1.5f * 1.5f ||
-                            // No ar (pulo/voo) ou caído abaixo do chão: a altura segue por teleporte.
+                            // In the air (jump/flight) or fallen below the ground: height follows by teleport.
                             target.pos.y - current.y > 0.6f || current.y - target.pos.y > 2.0f;
         const float dx = ghost.last_sent.x - target.pos.x, dy = ghost.last_sent.y - target.pos.y,
                     dz = ghost.last_sent.z - target.pos.z;
@@ -763,11 +763,11 @@ void UpdateGhosts() {
         bool moved = dx * dx + dy * dy + dz * dz > 0.15f * 0.15f || ghost.last_teleport == 0 ||
                            ghost.last_angle < 0 || turn > 0x400;
         if (g_ghost_mode >= 2 && ghost.last_teleport != 0 && !is_far) moved = false;
-        // O teleporte (0xABDDE0/0xA8CC70) devolve o personagem ao estado padrão: não interrompe ações.
+        // Teleporting (0xABDDE0/0xA8CC70) returns the character to the default state: do not interrupt actions.
         if (now < ghost.action_until && ghost.last_teleport != 0) moved = false;
         if (moved && now - ghost.last_teleport >= g_options.teleport_interval_ms) {
-            // Diferença pequena de altura (rampa, degrau): mantém a altura do chão local, senão o fantasma
-            // aparece no ar e fica alternando entre cair e parar.
+            // Small height difference (ramp, step): keep the local ground height, otherwise the ghost
+            // appears in the air and keeps switching between falling and standing.
             Vec3 destination = target.pos;
             if (ghost.last_teleport != 0 && std::fabs(target.pos.y - current.y) < 0.6f) destination.y = current.y;
             if (CallTeleport(ghost.object, destination, target.angle, kTeleportFlags)) {
@@ -776,14 +776,14 @@ void UpdateGhosts() {
                 ghost.last_teleport = now;
                 ++g_teleports;
             } else {
-                g_ghosts.erase(found); // personagem inválido: recria no próximo quadro
+                g_ghosts.erase(found); // invalid character: recreate on the next frame
                 continue;
             }
         }
     }
 }
 
-// Fase atual: índice + caminho ("Manhattan", "Story\\1GrandCentral"...). Vazio = carregando/menu.
+// Current level: index + path ("Manhattan", "Story\\1GrandCentral"...). Empty = loading/menu.
 bool CurrentLevel(int* index, std::string* name) {
     std::uint32_t level = 0, table = 0, count = 0;
     if (!ReadU32(Rebase(kVaCurrentLevel), &level) || !ReadU32(Rebase(kVaLevelTable), &table) ||
@@ -805,11 +805,11 @@ std::string LevelKey() {
     return std::to_string(index) + ":" + name;
 }
 
-// ---- Objetos quebráveis (blowups) ----
-// mundo+0xEC = BlowUpManager (vtable 0x12413C4); +0x6C = primeiro objeto, +0x70 = quantidade; objetos ligados por +0x14.
-// Objeto: nome único na fase em +0x30, estado em +0x1C0 (1 = inteiro), pontos de vida (byte) em +0x152.
-// Golpe: método virtual +0x304 (MarvelBlowUp 0x40D040 -> 0xDE1B30), thiscall(atacante, ?, ?, ?); atacante 0 = dano 1.
-// Mundos: tabela [0x19659B0], itens em +0xC (até 0x800), mundo = item+0x94.
+// ---- Breakable objects (blowups) ----
+// world+0xEC = BlowUpManager (vtable 0x12413C4); +0x6C = first object, +0x70 = count; objects linked through +0x14.
+// Object: unique name in the level at +0x30, state at +0x1C0 (1 = intact), health (byte) at +0x152.
+// Hit: virtual method +0x304 (MarvelBlowUp 0x40D040 -> 0xDE1B30), thiscall(attacker, ?, ?, ?); attacker 0 = 1 damage.
+// Worlds: table [0x19659B0], items at +0xC (up to 0x800), world = item+0x94.
 constexpr std::uintptr_t kVaBlowUpManagerVtable = 0x12413C4;
 constexpr std::uintptr_t kVaWorldTable = 0x19659B0;
 constexpr unsigned kWorldBlowUps = 0xEC, kBlowUpHead = 0x6C, kBlowUpCount = 0x70, kBlowUpNext = 0x14;
@@ -821,9 +821,9 @@ struct BlowUpInfo {
     std::uint32_t state = 0;
     bool seen = false;
 };
-std::map<std::string, BlowUpInfo> g_blowups;     // "nome|n" -> objeto (n = repetição do nome na varredura)
-std::vector<std::string> g_blowup_events;        // quebras locais ainda não enviadas
-std::map<std::string, ULONGLONG> g_remote_broken; // quebradas a pedido da rede (não reenviar)
+std::map<std::string, BlowUpInfo> g_blowups;     // "name|n" -> object (n = repetition of the name in the scan)
+std::vector<std::string> g_blowup_events;        // local breaks not sent yet
+std::map<std::string, ULONGLONG> g_remote_broken; // broken at the network's request (do not resend)
 std::string g_blowup_level;
 ULONGLONG g_next_blowup_scan = 0;
 unsigned g_blowups_sent = 0, g_blowups_applied = 0;
@@ -839,7 +839,7 @@ bool CallBlowUpHit(std::uintptr_t object) {
     }
 }
 
-// Percorre os objetos quebráveis de todos os mundos carregados; chama visit(chave, objeto, estado).
+// Walks the breakable objects of every loaded world; calls visit(key, object, state).
 template <typename Visit>
 void ForEachBlowUp(Visit visit) {
     std::uint32_t table = 0;
@@ -869,7 +869,7 @@ void ForEachBlowUp(Visit visit) {
     }
 }
 
-// Golpeia o objeto até ele sair do estado inteiro (no máximo 32 golpes).
+// Hits the object until it leaves the intact state (32 hits at most).
 bool SmashBlowUp(std::uintptr_t object) {
     for (int i = 0; i < 32; ++i) {
         std::uint32_t state = 0;
@@ -887,7 +887,7 @@ void UpdateBlowUps() {
     if (now < g_next_blowup_scan) return;
     g_next_blowup_scan = now + 150;
     const std::string level = LevelKey();
-    if (level != g_blowup_level) { // fase nova: objetos novos
+    if (level != g_blowup_level) { // new level: new objects
         g_blowup_level = level;
         g_blowups.clear();
         g_remote_broken.clear();
@@ -905,7 +905,7 @@ void UpdateBlowUps() {
         if (info.state == kBlowUpIntact && state != kBlowUpIntact) {
             auto remote = g_remote_broken.find(key);
             if (remote != g_remote_broken.end()) {
-                g_remote_broken.erase(remote); // quebrado por nós a pedido de outro jogador
+                g_remote_broken.erase(remote); // broken by us at another player's request
             } else if (g_blowup_events.size() < 64) {
                 g_blowup_events.push_back("bu|" + level + "|" + key);
                 ++g_blowups_sent;
@@ -930,9 +930,9 @@ void ApplyRemoteBlowUp(const std::string& level, const std::string& key) {
     if (SmashBlowUp(found->second.object)) ++g_blowups_applied;
 }
 
-// ---- Inimigos (e qualquer personagem do jogo que não seja jogador/fantasma): quem derrota um derruba o mesmo inimigo (o mais próximo, mesmo nome) nos outros jogos ----
-// Vida: byte em personagem+0x609 (máximo +0x608). Morte = estado DeathContext, tipo [0x14E3838], entrado como o jogo
-// faz em 0x4D0660: TrocarEstado(tipo, &{7, 0, 0, 1(byte), atacante}, 1, -1).
+// ---- Enemies (and any game character that is not a player/ghost): whoever defeats one knocks down the same enemy (closest, same name) in the other games ----
+// Health: byte at character+0x609 (max +0x608). Death = DeathContext state, type [0x14E3838], entered the way the game
+// does at 0x4D0660: ChangeState(type, &{7, 0, 0, 1(byte), attacker}, 1, -1).
 constexpr std::uintptr_t kVaDeathStateType = 0x14E3838;
 constexpr unsigned kHealth = 0x609;
 constexpr std::uintptr_t kVaCharacterVtable = 0x11E111C;
@@ -955,7 +955,7 @@ bool CallKill(std::uintptr_t character) {
     }
 }
 
-// Nome sem o número da instância ("Goon_Sandman_1" -> "Goon_Sandman").
+// Name without the instance number ("Goon_Sandman_1" -> "Goon_Sandman").
 std::string BaseName(std::string name) {
     std::size_t end = name.size();
     while (end > 0 && name[end - 1] >= '0' && name[end - 1] <= '9') --end;
@@ -969,7 +969,7 @@ struct EnemyInfo {
     bool seen = false;
 };
 std::map<std::uintptr_t, EnemyInfo> g_enemies;
-std::map<std::uintptr_t, ULONGLONG> g_remote_killed; // mortos a pedido da rede (não reenviar)
+std::map<std::uintptr_t, ULONGLONG> g_remote_killed; // killed at the network's request (do not resend)
 std::vector<std::string> g_enemy_events;
 unsigned g_kills_sent = 0, g_kills_applied = 0;
 ULONGLONG g_next_enemy_scan = 0;
@@ -1037,7 +1037,7 @@ void UpdateEnemies() {
 void ApplyRemoteKill(const std::string& level, const std::string& name, Vec3 where) {
     if (!g_world_ready || level != LevelKey()) return;
     std::uintptr_t best = 0;
-    float best_distance = 6.0f; // só derruba um inimigo perto de onde o amigo derrubou o dele
+    float best_distance = 6.0f; // only knocks down an enemy near where the friend knocked down theirs
     ForEachEnemy([&](std::uintptr_t character) {
         if (EnemyDead(character) || BaseName(CharacterName(character)) != name) return;
         Vec3 pos{};
@@ -1051,16 +1051,16 @@ void ApplyRemoteKill(const std::string& level, const std::string& name, Vec3 whe
     if (CallKill(best)) ++g_kills_applied;
 }
 
-// ---- Ponto de parada de hardware (só para engenharia reversa: comandos watch/hits/unwatch) ----
+// ---- Hardware breakpoint (reverse engineering only: commands watch/hits/unwatch) ----
 DWORD g_game_thread = 0;
 volatile LONG g_hit_count = 0;
 std::uint32_t g_hit_eip[64] = {};
 volatile LONG g_hit_n[64] = {};
 PVOID g_veh = nullptr;
-std::uint32_t g_watch_ecx = 0; // ponto de execução: só conta quando ecx (this) é este objeto
+std::uint32_t g_watch_ecx = 0; // execution breakpoint: only counts when ecx (this) is this object
 bool g_watch_exec = false;
 std::uint32_t g_calls[128][5] = {};
-std::uint32_t g_call_data[128][4] = {}; // 16 bytes apontados pelo parâmetro (dados da ação) // últimas chamadas: retorno + 4 argumentos
+std::uint32_t g_call_data[128][4] = {}; // 16 bytes pointed to by the parameter (action data); last calls: return address + 4 arguments
 volatile LONG g_call_n = 0;
 
 LONG CALLBACK WatchHandler(EXCEPTION_POINTERS* info) {
@@ -1069,9 +1069,9 @@ LONG CALLBACK WatchHandler(EXCEPTION_POINTERS* info) {
     if (!(c->Dr6 & 0xF)) return EXCEPTION_CONTINUE_SEARCH;
     std::uint32_t eip = c->Eip;
     if (g_watch_exec) {
-        c->EFlags |= 0x10000; // RF: continua sem disparar de novo na mesma instrução
+        c->EFlags |= 0x10000; // RF: resume without triggering again on the same instruction
         if (g_watch_ecx && c->Ecx != g_watch_ecx) { c->Dr6 = 0; return EXCEPTION_CONTINUE_EXECUTION; }
-        eip = *reinterpret_cast<std::uint32_t*>(c->Esp); // endereço de retorno = quem chamou
+        eip = *reinterpret_cast<std::uint32_t*>(c->Esp); // return address = caller
         const LONG n = InterlockedIncrement(&g_call_n) - 1;
         if (n < 128)
         {
@@ -1093,7 +1093,7 @@ LONG CALLBACK WatchHandler(EXCEPTION_POINTERS* info) {
 struct WatchRequest { std::uint32_t address; DWORD dr7; };
 DWORD WINAPI WatchThread(LPVOID param) {
     const auto* req = static_cast<WatchRequest*>(param);
-    // Aplica em todas as threads do jogo (a lógica dos personagens pode rodar fora da thread principal).
+    // Applies to every game thread (character logic may run outside the main thread).
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap != INVALID_HANDLE_VALUE) {
         THREADENTRY32 te{};
@@ -1124,7 +1124,7 @@ DWORD WINAPI WatchThread(LPVOID param) {
 
 void SetWatch(std::uint32_t address, bool enable) {
     if (!g_veh) g_veh = AddVectoredExceptionHandler(1, WatchHandler);
-    // L0 + escrita (RW0=01) + 4 bytes (LEN0=11)
+    // L0 + write (RW0=01) + 4 bytes (LEN0=11)
     auto* req = new WatchRequest{address, enable ? 0x000D0001u : 0u};
     HANDLE t = CreateThread(nullptr, 0, WatchThread, req, 0, nullptr);
     if (t) CloseHandle(t);
@@ -1154,7 +1154,7 @@ std::string HexDump(std::uintptr_t address, unsigned length) {
     return text;
 }
 
-// Procura, perto do retorno da criação, o vetor de posição recém-escrito.
+// Looks near the creation's return for the freshly written position vector.
 void LocatePosition(std::uintptr_t handle, const float* pos) {
     for (int delta = -0x400; delta <= 0x400; delta += 4) {
         Vec3 v{};
@@ -1186,7 +1186,7 @@ void RunCommand(const std::string& line) {
         int type = -1;
         const bool ok = CallTypeByName(name.c_str(), &type);
         DevLog(name + " -> tipo " + (ok ? std::to_string(type) : std::string("falhou")));
-    } else if (cmd == "load") { // load <nome>: pede ao jogo que carregue o personagem
+    } else if (cmd == "load") { // load <name>: asks the game to load the character
         std::string name;
         in >> name;
         std::uintptr_t world = 0, def = 0;
@@ -1217,7 +1217,7 @@ void RunCommand(const std::string& line) {
             g_spawned.push_back(handle);
             LocatePosition(handle, pos);
         }
-    } else if (cmd == "watch") { // watch <hex endereço>: grava quem escreve nele
+    } else if (cmd == "watch") { // watch <hex address>: records who writes to it
         g_watch_exec = false;
         std::string address;
         in >> address;
@@ -1225,7 +1225,7 @@ void RunCommand(const std::string& line) {
         g_hit_count = 0;
         SetWatch(static_cast<std::uint32_t>(std::stoul(address, nullptr, 16)), true);
         DevLog("watch em " + address);
-    } else if (cmd == "watchx") { // watchx <hex função> [hex this]: grava quem chama a função
+    } else if (cmd == "watchx") { // watchx <hex function> [hex this]: records who calls the function
         std::string address, self;
         in >> address >> self;
         for (int i = 0; i < 64; ++i) { g_hit_eip[i] = 0; g_hit_n[i] = 0; }
@@ -1259,13 +1259,13 @@ void RunCommand(const std::string& line) {
         for (int i = 0; i < 64 && g_hit_eip[i]; ++i)
             text += " " + Hex(g_hit_eip[i] - base + 0x400000) + "x" + std::to_string(g_hit_n[i]);
         DevLog(text);
-    } else if (cmd == "pad") { // pad <botões hex XInput> <ms>
+    } else if (cmd == "pad") { // pad <XInput buttons hex> <ms>
         std::string buttons;
         unsigned ms = 300;
         in >> buttons >> ms;
         runtime::multiplayer::input_bridge::InjectLocalButtons(static_cast<std::uint16_t>(std::stoul(buttons, nullptr, 16)), ms);
         DevLog("pad " + buttons);
-    } else if (cmd == "stateblk") { // stateblk <hex personagem> <tipo|-g hex global> <hex d0> <hex d1> <hex d2>
+    } else if (cmd == "stateblk") { // stateblk <hex character> <type|-g hex global> <hex d0> <hex d1> <hex d2>
         std::string address, type_text, d0, d1, d2;
         in >> address >> type_text >> d0 >> d1 >> d2;
         int type = 0;
@@ -1283,7 +1283,7 @@ void RunCommand(const std::string& line) {
         const bool ok = CallChangeStateBlock(object, type, block);
         int now_sub = -1;
         DevLog(std::string(ok ? "ok" : "exceção") + " tipo " + std::to_string(type) + ", agora " + std::to_string(ReadStateType(object, &now_sub)));
-    } else if (cmd == "state") { // state <hex personagem> <tipo> [subtipo]
+    } else if (cmd == "state") { // state <hex character> <type> [subtype]
         std::string address;
         int type = 0, sub = -1;
         in >> address >> type >> sub;
@@ -1305,7 +1305,7 @@ void RunCommand(const std::string& line) {
     } else if (cmd == "ghostmode") {
         in >> g_ghost_mode;
         DevLog("modo dos fantasmas = " + std::to_string(g_ghost_mode));
-    } else if (cmd == "poke") { // poke <offset hex> <float> | poke clear
+    } else if (cmd == "poke") { // poke <hex offset> <float> | poke clear
         std::string offset;
         float value = 0;
         in >> offset >> value;
@@ -1317,7 +1317,7 @@ void RunCommand(const std::string& line) {
         unsigned length = 0x100;
         in >> address >> std::hex >> length;
         DevLog(address + ":" + HexDump(static_cast<std::uintptr_t>(std::stoul(address, nullptr, 16)), length));
-    } else if (cmd == "tp") { // tp <hex personagem> x y z [flags hex] [ângulo hex]
+    } else if (cmd == "tp") { // tp <hex character> x y z [hex flags] [hex angle]
         std::string address;
         Vec3 v{};
         std::string flags_text, angle_text;
@@ -1325,7 +1325,7 @@ void RunCommand(const std::string& line) {
         const int flags = flags_text.empty() ? kTeleportFlags : static_cast<int>(std::stoul(flags_text, nullptr, 16));
         const int angle = angle_text.empty() ? 0 : static_cast<int>(std::stoul(angle_text, nullptr, 16));
         DevLog(CallTeleport(static_cast<std::uintptr_t>(std::stoul(address, nullptr, 16)), v, angle, flags) ? "ok" : "exceção");
-    } else if (cmd == "kill") { // kill <hex personagem>
+    } else if (cmd == "kill") { // kill <hex character>
         std::string address;
         in >> address;
         const auto object = static_cast<std::uintptr_t>(std::stoul(address, nullptr, 16));
@@ -1337,7 +1337,7 @@ void RunCommand(const std::string& line) {
             ReadVec(c + g_options.position_offset, &pos);
             DevLog(Hex(c) + " " + CharacterName(c) + " " + Pos(pos) + (EnemyDead(c) ? " morto" : " vivo"));
         });
-    } else if (cmd == "smash") { // smash <nome|n>: quebra o objeto como se viesse da rede
+    } else if (cmd == "smash") { // smash <name|n>: breaks the object as if it came from the network
         std::string key;
         in >> key;
         g_next_blowup_scan = 0;
@@ -1348,7 +1348,7 @@ void RunCommand(const std::string& line) {
         std::uint32_t state = 0;
         ReadU32(found->second.object + kBlowUpState, &state);
         DevLog(key + (ok ? " quebrado" : " não quebrou") + ", estado " + std::to_string(state));
-    } else if (cmd == "blowups") { // lista os objetos quebráveis perto do P1
+    } else if (cmd == "blowups") { // lists the breakable objects near P1
         Vec3 me{};
         PlayerPos(0, &me);
         std::vector<std::pair<float, std::string>> nearby;
@@ -1361,7 +1361,7 @@ void RunCommand(const std::string& line) {
         std::sort(nearby.begin(), nearby.end());
         DevLog(std::to_string(g_blowups.size()) + " objetos");
         for (std::size_t i = 0; i < nearby.size() && i < 8; ++i) DevLog("  " + std::to_string(nearby[i].first).substr(0, 4) + " m " + nearby[i].second);
-    } else if (cmd == "w32") { // w32 <hex endereço> <hex valor>
+    } else if (cmd == "w32") { // w32 <hex address> <hex value>
         std::string address, value;
         in >> address >> value;
         auto* target = reinterpret_cast<std::uint32_t*>(std::stoul(address, nullptr, 16));
@@ -1370,7 +1370,7 @@ void RunCommand(const std::string& line) {
         const bool ok = VirtualProtect(target, 4, PAGE_READWRITE, &old) != 0;
         if (ok) { *target = v; VirtualProtect(target, 4, old, &old); }
         DevLog(ok ? "ok" : "falhou");
-    } else if (cmd == "write") { // write <hex endereço> x y z
+    } else if (cmd == "write") { // write <hex address> x y z
         std::string address;
         Vec3 v{};
         in >> address >> v.x >> v.y >> v.z;
@@ -1380,7 +1380,7 @@ void RunCommand(const std::string& line) {
     }
 }
 
-// Lê marvel_mp_cmd.txt (ao lado da DLL), executa e apaga. Roda na thread do jogo.
+// Reads marvel_mp_cmd.txt (next to the DLL), runs it and deletes it. Runs on the game thread.
 void PollCommands() {
     const ULONGLONG now = GetTickCount64();
     if (g_cmd_path.empty() || now < g_next_cmd_check) return;
@@ -1403,7 +1403,7 @@ void PollCommands() {
 } // namespace
 
 void SetCommandFile(const std::wstring& path) { g_cmd_path = path; }
-// Nomes em cima dos fantasmas e posição do P1 (para o menu achar a matriz da câmera).
+// Names above the ghosts and P1 position (so the menu finds the camera matrix).
 void UpdateOverlay() {
     overlay::GameTick();
     Vec3 p1{};
@@ -1479,7 +1479,7 @@ multiplayer::GameAdapter MakeAdapter() {
         Vec3 p1{};
         if (!PlayerPos(0, &p1)) return false;
         const std::string level = LevelKey();
-        if (level.empty()) return false; // carregando ou no menu: os outros não nos mostram
+        if (level.empty()) return false; // loading or in a menu: the others do not show us
         state.area = "lmsh";
         state.level = level;
         const std::string name = CharacterName(Player(0));
@@ -1498,8 +1498,8 @@ multiplayer::GameAdapter MakeAdapter() {
             state.movement_mode = velocity.x * velocity.x + velocity.z * velocity.z > 0.01f ? 1 : 0;
         }
         {
-            // area leva a última ação: "lmsh:seq:tipo:sub:extra:bloco(0/1):d0:d1" (hex nos dados).
-            // Cada ação fica no estado por pelo menos 120 ms, para golpes seguidos chegarem todos.
+            // area carries the last action: "lmsh:seq:type:sub:extra:block(0/1):d0:d1" (hex in the data).
+            // Each action stays in the state for at least 120 ms, so combos all get through.
             const ULONGLONG now = GetTickCount64();
             if (!g_action_queue.empty() && (g_sent_action.seq == 0 || now - g_sent_action_at >= 120)) {
                 g_sent_action = g_action_queue.front();
@@ -1556,7 +1556,7 @@ multiplayer::GameAdapter MakeAdapter() {
         return events;
     };
     adapter.apply_remote_event = [](int, const std::string& payload) {
-        // "en|<fase>|<nome>|x|y|z": outro jogador derrotou um inimigo ali.
+        // "en|<level>|<name>|x|y|z": another player defeated an enemy there.
         if (payload.rfind("en|", 0) == 0) {
             std::vector<std::string> parts;
             std::stringstream stream(payload);
@@ -1570,7 +1570,7 @@ multiplayer::GameAdapter MakeAdapter() {
             ApplyRemoteKill(parts[1], parts[2], where);
             return;
         }
-        // "bu|<fase>|<nome>|<n>": outro jogador quebrou este objeto.
+        // "bu|<level>|<name>|<n>": another player broke this object.
         if (payload.rfind("bu|", 0) != 0) return;
         const std::size_t level_end = payload.find('|', 3);
         if (level_end == std::string::npos) return;

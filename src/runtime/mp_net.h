@@ -1,62 +1,62 @@
 #pragma once
-// Fase 79 (4.0): cliente do servidor de salas do multiplayer online (WebSocket via WinHTTP, thread propria).
-// Protocolo em texto, campos separados por '|':
-//   cliente -> servidor: j|sala|nome|versao|senha   s|estado   L|1/0 (dono: tranca)   x|id (dono: expulsa)
-//   servidor -> cliente: w|id   p|id|nome   l|id   s|id|estado   o|id (dono)   L|0/1   e|codigo|texto
+// Client for the online multiplayer room server (WebSocket via WinHTTP, own thread).
+// Text protocol, fields separated by '|':
+//   client -> server: j|room|name|version|password   s|state   L|1/0 (owner: lock)   x|id (owner: kick)
+//   server -> client: w|id   p|id|name   l|id   s|id|state   o|id (owner)   L|0/1   e|code|text
 #include <string>
 #include <vector>
 
 namespace runtime::mp_net {
 
-constexpr int kProtocol = 3; // protocolo próprio do LEGO Marvel Super Heroes PC
+constexpr int kProtocol = 3; // LEGO Marvel Super Heroes PC's own protocol
 
 struct Peer {
     int id = 0;
     std::string name;
-    std::string state;      // ultimo estado recebido (texto do jogo)
-    double state_time = 0;  // quando chegou (segundos, relogio local)
-    unsigned seq = 0;       // conta estados recebidos (para o jogo saber que e novo)
-    bool direct = false;    // Fase 82: ligacao direta (P2P) funcionando com ele
-    int direct_rtt_ms = 0;  // ida e volta direta (0 = ainda nao medida)
+    std::string state;      // last state received (game text)
+    double state_time = 0;  // when it arrived (seconds, local clock)
+    unsigned seq = 0;       // counts received states (so the game knows it is new)
+    bool direct = false;    // direct link (P2P) working with this player
+    int direct_rtt_ms = 0;  // direct round trip (0 = not measured yet)
 };
 
-// url = ws://host[:porta][/caminho] ou wss://...  Volta false se a url nao serve.
-// password: so vale para quem CRIA a sala (os outros precisam da mesma); vazia = sala sem senha.
+// url = ws://host[:port][/path] or wss://...  Returns false if the url is unusable.
+// password: only applies to whoever CREATES the room (the others need the same one); empty = no password.
 bool Start(const std::string& url, const std::string& room, const std::string& name, const std::string& password = {});
 void Stop();
-// Estado do jogador local (o ultimo vence); a thread manda ~30 vezes por segundo.
+// Local player state (last one wins); the thread sends it ~30 times per second.
 void SetLocalState(const std::string& state);
 std::vector<Peer> Peers();
-int SelfId();             // 0 enquanto nao conectou
-int RttMs();              // ida e volta ate o servidor (media), 0 = ainda nao medido
-std::string StatusText(); // para o log
+int SelfId();             // 0 until connected
+int RttMs();              // round trip to the server (average), 0 = not measured yet
+std::string StatusText(); // for the log
 std::string RoomCode();
-std::string RoomPassword(); // Fase 83: senha da sala em que esta (para o convite)
+std::string RoomPassword(); // password of the current room (for the invite)
 std::string SelfName();
-int OwnerId();            // dono da sala (0 = ainda nao sabe)
+int OwnerId();            // room owner (0 = unknown yet)
 bool RoomLocked();
-void SetRoomLocked(bool locked); // so o dono (o servidor ignora os outros)
-void Kick(int id);               // so o dono; o expulso nao volta para esta sala
-// Recusa definitiva do servidor ("senha", "trancada", "expulso", "versao", "cheia"): nao tenta de novo. Vazio = nenhuma.
+void SetRoomLocked(bool locked); // owner only (the server ignores the others)
+void Kick(int id);               // owner only; the kicked player cannot come back to this room
+// Final refusal from the server ("senha", "trancada", "expulso", "versao", "cheia"): no retry. Empty = none.
 std::string RefusedCode();
-// Fase 80: eventos de jogo (o que um jogador fez no mundo dele, ex. quebrou um objeto) para os outros da sala.
-void SendEvent(const std::string& payload);                // vai dentro do "s" ("s|!payload"): o servidor so repassa
-std::vector<std::pair<int, std::string>> TakeEvents();     // (id de quem mandou, payload) chegados desde a ultima vez
+// Game events (what a player did in their world, e.g. broke an object) for the others in the room.
+void SendEvent(const std::string& payload);                // travels inside "s" ("s|!payload"): the server only forwards it
+std::vector<std::pair<int, std::string>> TakeEvents();     // (sender id, payload) received since the last call
 double Now();
-// Fase 82: conexao direta (P2P) por UDP. O servidor continua achando os jogadores e levando os eventos; o estado de
-// cada jogador vai direto quando a NAT deixa (STUN + abertura dos dois lados), senao continua pelo servidor.
+// Direct connection (P2P) over UDP. The server still finds the players and carries the events; each player's
+// state goes direct when the NAT allows it (STUN + opening from both sides), otherwise it stays on the server.
 void SetP2P(bool on);
 bool P2PEnabled();
-// Atraso de um estado desse jogador ate nos (segundos): direto = metade da ida e volta com ele; servidor = as duas metades.
+// Delay of a state from this player to us (seconds): direct = half the round trip with them; server = both halves.
 double LatencySeconds(int peer, int their_server_rtt_ms);
 
-// Fase 83: painel da rede (F4, estilo Radmin VPN)
+// Network panel
 enum class Nat {
-    kTesting,     // perguntando aos servidores STUN
-    kOpen,        // a mesma porta para qualquer destino: a conexao direta costuma funcionar
-    kSymmetric,   // uma porta por destino: a conexao direta quase sempre falha (fica pelo servidor)
-    kBlocked,     // nenhuma resposta UDP: firewall ou rede que bloqueia UDP
-    kUnavailable, // sem socket UDP
+    kTesting,     // asking the STUN servers
+    kOpen,        // same port for any destination: direct connection usually works
+    kSymmetric,   // one port per destination: direct connection almost always fails (stays on the server)
+    kBlocked,     // no UDP reply: firewall or a network that blocks UDP
+    kUnavailable, // no UDP socket
 };
 struct NetInfo {
     Nat nat = Nat::kTesting;
@@ -70,18 +70,18 @@ struct ChatLine {
     double time = 0;
     bool self = false;
 };
-void SendChat(const std::string& text);   // vai pela sala (as versoes antigas ignoram)
-void LocalNotice(const std::string& text); // Fase 84: aviso so neste jogo, no chat (nome "SALA")
-std::vector<ChatLine> Chat();             // ultimas 60 mensagens
-unsigned ChatSeq();                       // cresce a cada mensagem nova (para o aviso na tela)
+void SendChat(const std::string& text);   // goes through the room (old versions ignore it)
+void LocalNotice(const std::string& text); // notice only in this game, in the chat (name "SALA")
+std::vector<ChatLine> Chat();             // last 60 messages
+unsigned ChatSeq();                       // grows with each new message (for the on-screen notice)
 struct PingResult {
-    bool valid = false, pending = false;  // pending: esperando a resposta pelo servidor (ate 4 s)
-    int direct_ms = -1, server_ms = -1;   // -1 = sem ligacao direta / sem resposta
+    bool valid = false, pending = false;  // pending: waiting for the reply through the server (up to 4 s)
+    int direct_ms = -1, server_ms = -1;   // -1 = no direct link / no reply
     double started = 0;
 };
-void PingPeer(int id);                    // teste: ida e volta pelo servidor (+ a direta, se houver)
+void PingPeer(int id);                    // test: round trip through the server (+ the direct one, if any)
 PingResult LastPing(int id);
-std::vector<std::pair<std::string, double>> LeftPlayers(); // quem saiu da sala nesta sessao (nome, quando)
+std::vector<std::pair<std::string, double>> LeftPlayers(); // who left the room in this session (name, when)
 
 } // namespace runtime::mp_net
 

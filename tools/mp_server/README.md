@@ -1,13 +1,21 @@
-# Relay online — LEGO Marvel Super Heroes PC
+# Online relay — LEGO Marvel Super Heroes PC
 
-Relay WebSocket Node.js sem dependências externas. Compatível com o protocolo 3 usado por este projeto.
+Node.js WebSocket relay with no external dependencies, speaking the protocol 3 used by this project.
 
 ```powershell
 node server.js
 ```
 
-O serviço usa a porta `8081` por padrão (`PORT` pode mudar a porta). Health check HTTP: `http://localhost:8081`. Cliente local: `ws://localhost:8081`.
+It listens on port `8081` by default (`PORT` changes it). HTTP health check: `http://localhost:8081`. Local client:
+`ws://localhost:8081`.
 
-As salas são privadas por código e comportam até 16 conexões. Mensagens de estado e eventos são encaminhados aos outros membros, sem armazenamento persistente. Este servidor não cria personagens; isso cabe ao adaptador dentro do jogo.
+Rooms are private (joined by code) and hold up to 16 connections. State messages and events are forwarded to the
+other members, with nothing stored. The server does not create characters; that is done by the adapter inside the
+game.
 
-O protocolo 3 separa estas salas das salas do mod de LEGO Dimensions, mesmo usando o mesmo formato geral de estado.
+Protocol 3 keeps these rooms separate from the LEGO Dimensions mod's rooms, even though the general state format is
+the same.
+
+Deploy on Render with the `render.yaml` at the repository root (New > Blueprint).
+
+`bot.mjs` adds test players: `node bot.mjs <count> [character]` (see the main README for its options).

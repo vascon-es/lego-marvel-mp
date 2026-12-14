@@ -4,8 +4,8 @@
 
 namespace runtime::frame_hook {
 
-// Intercepta IDirect3DDevice9::Present (vtable compartilhada do d3d9.dll) e chama
-// `callback` uma vez por quadro na thread que desenha o jogo.
+// Hooks IDirect3DDevice9::Present (the vtable shared by d3d9.dll) and calls
+// `callback` once per frame on the thread that renders the game.
 bool Install(void (*callback)(), std::string* error);
 bool Installed();
 

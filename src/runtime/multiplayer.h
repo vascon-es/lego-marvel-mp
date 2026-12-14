@@ -14,24 +14,24 @@ struct RemotePlayer {
     double state_time = 0.0;
 };
 
-// O código específico do jogo deve preencher esses callbacks depois que
-// posição, jogador 1 e criação do P2 estiverem mapeados para a build instalada.
+// The game-specific code fills these callbacks once position, player 1
+// and character creation are mapped for the installed build.
 struct GameAdapter {
     std::function<bool(PlayerState&)> capture_local;
     std::function<void(const RemotePlayer&, bool first_update)> update_remote;
     std::function<void(int peer_id)> remove_remote;
-    // Capture eventos novos do jogo para replicar progresso, transicoes e interacoes.
-    // Cada payload e prefixado com "g|" e deve ter ate 557 bytes.
+    // Captures new game events to replicate progress, transitions and interactions.
+    // Each payload is prefixed with "g|" and must be at most 557 bytes.
     std::function<std::vector<std::string>()> capture_events;
-    // Aplica um evento recebido de outro jogador no thread do jogo.
+    // Applies an event received from another player on the game thread.
     std::function<void(int peer_id, const std::string& payload)> apply_remote_event;
 };
 
-void SetGameAdapter(GameAdapter adapter); // chamada no thread principal, antes de Connect
+void SetGameAdapter(GameAdapter adapter); // called on the main thread, before Connect
 bool Connect(const std::string& server, const std::string& room, const std::string& name, const std::string& password = {});
 void Disconnect();
 bool Connected();
-void Tick(); // chamar uma vez por quadro no thread principal do jogo
+void Tick(); // call once per frame on the game's main thread
 std::string StatusText();
 int SelfId();
 std::vector<RemotePlayer> RemotePlayers();

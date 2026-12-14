@@ -5,8 +5,8 @@
 
 namespace runtime::multiplayer {
 
-// Estado comum da sessão enviado pelo relay. Coordenadas e marcha serão
-// preenchidas pelo adaptador específico do LEGO Marvel Super Heroes.
+// Common session state sent through the relay. Coordinates and gait
+// are filled by the LEGO Marvel Super Heroes adapter.
 struct PlayerState {
     std::string area;
     std::string character;
@@ -22,8 +22,8 @@ struct PlayerState {
     std::int16_t left_x = 0, left_y = 0, right_x = 0, right_y = 0;
 };
 
-// Protocolo delimitado por | (versão 3), incluindo os valores crus do XInput
-// para que o adaptador possa dirigir o co-op nativo sem perder precisão.
+// '|'-delimited protocol (version 3), including the raw XInput values
+// so the adapter keeps full precision.
 std::string EncodeState(const PlayerState& state);
 bool DecodeState(const std::string& packet, PlayerState* out);
 

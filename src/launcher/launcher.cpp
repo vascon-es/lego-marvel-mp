@@ -169,7 +169,7 @@ bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
 
 
 // ---------------------------------------------------------------------------------------------
-// Janela do launcher: criar sala (gera código) ou entrar com o código de alguém. Plug and play.
+// Launcher window: create a room (generates a code) or join with someone's code. Plug and play.
 // ---------------------------------------------------------------------------------------------
 namespace {
 constexpr wchar_t kTitle[] = L"LEGO Marvel Super Heroes Multiplayer";
@@ -316,14 +316,14 @@ DWORD WINAPI LaunchThread(void* param) {
         return 0;
     }
     status(L"Esperando o jogo carregar...");
-    // O processo aparece antes de o Windows terminar de carregar o jogo: espera a janela e tenta de novo.
+    // The process shows up before Windows finishes loading the game: retry until injection works.
     std::wstring error;
     bool injected = false;
     const ULONGLONG give_up = GetTickCount64() + 90000;
     while (!injected && GetTickCount64() < give_up) {
-        if (FindGameProcess() != pid) break; // o jogo fechou
-        // Liga o mod o quanto antes (antes de o jogo criar a tela), mas o Windows ainda pode estar carregando o
-        // processo: nesse caso a injeção falha e tenta de novo logo em seguida.
+        if (FindGameProcess() != pid) break; // the game closed
+        // Turn the mod on as early as possible (before the game creates its screen), but Windows may still be loading
+        // the process: then injection fails and is retried right away.
         injected = Inject(pid, launch->dll, &error);
         if (!injected) Sleep(GameHasWindow(pid) ? 1000 : 150);
     }
@@ -344,7 +344,7 @@ void Play(const std::wstring& room, const std::wstring& password) {
     WriteIni(L"Name", nick);
     WriteIni(L"Room", room);
     WriteIni(L"Password", password);
-    // Já com a DLL no jogo: ela lê o ini só ao entrar; peça para trocar pelo F1.
+    // DLL already in the game: it switches room by itself when the ini changes.
     Layout(kRunning);
     SetText(kLabelSub, L"Sala " + room + (password.empty() ? L"" : L" (com senha)") + L"  -  nick " + nick);
     SetText(kLabelStatus, L"Preparando...");
@@ -405,19 +405,19 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
         const int W = 560;
         Make(L"STATIC", L"LEGO Marvel Multiplayer", SS_LEFT, 28, 22, W - 56, 40, kLabelTitle, g_font_title);
         Make(L"STATIC", L"", SS_LEFT, 28, 66, W - 56, 40, kLabelSub, g_font);
-        // início
+        // home
         Make(L"STATIC", L"Seu nick:", SS_LEFT, 28, 118, 120, 22, kLabelNick, g_font);
         HWND nick = Make(L"EDIT", ReadIni(L"Name", L"").c_str(), ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, 140, 114, W - 168, 28, kNick, g_font);
         SendMessageW(nick, EM_SETLIMITTEXT, 24, 0);
         MakeButton(L"Criar sala", 28, 162, W - 56, 54, kCreate);
         MakeButton(L"Entrar numa sala", 28, 226, W - 56, 54, kJoin);
         MakeButton(L"Continuar na última sala", 28, 290, W - 56, 40, kContinue);
-        // criar
+        // create
         Make(L"STATIC", L"", SS_CENTER, 28, 110, W - 56, 70, kLabelBig, g_font_code);
         MakeButton(L"Copiar código", 180, 184, W - 360, 34, kCopy);
         Make(L"STATIC", L"Senha (opcional):", SS_LEFT, 28, 238, 150, 22, kLabelPass, g_font);
         Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP | WS_BORDER, 180, 234, W - 208, 28, kHostPassword, g_font);
-        // entrar
+        // join
         Make(L"STATIC", L"Código:", SS_LEFT, 28, 128, 120, 22, kLabelCode, g_font);
         HWND code = Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_UPPERCASE | WS_TABSTOP | WS_BORDER, 180, 118, W - 208, 40, kCode, g_font_code);
         SendMessageW(code, EM_SETLIMITTEXT, 32, 0);

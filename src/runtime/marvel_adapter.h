@@ -9,20 +9,20 @@
 namespace runtime::marvel {
 
 struct Options {
-    unsigned player_table_rva = 0x1561cb8; // VA 0x1961cb8 com base 0x400000 (P1), +4 = P2
-    unsigned position_offset = 0x50;      // float x,y,z dentro do objeto do jogador
-    bool ghosts = true;                   // cria um personagem extra por jogador remoto (até 15)
-    std::string ghost_character = "Hulk"; // personagem usado quando o do amigo não está carregado na fase
-    unsigned teleport_interval_ms = 100;  // intervalo mínimo entre teleportes de um fantasma
+    unsigned player_table_rva = 0x1561cb8; // VA 0x1961cb8 with base 0x400000 (P1), +4 = P2
+    unsigned position_offset = 0x50;      // float x,y,z inside the player object
+    bool ghosts = true;                   // creates one extra character per remote player (up to 15)
+    std::string ghost_character = "Hulk"; // character used when the friend's one is not loaded in the level
+    unsigned teleport_interval_ms = 100;  // minimum interval between teleports of a ghost
 };
 
-// Valida a build instalada e devolve o adaptador do LEGO Marvel Super Heroes.
-// Sem a build esperada, o adaptador fica vazio e o jogo roda sem multiplayer visível.
+// Checks the installed build and returns the LEGO Marvel Super Heroes adapter.
+// Without the expected build the adapter stays empty and the game runs with no visible multiplayer.
 bool Init(const Options& options, const std::function<void(const std::string&)>& log);
 multiplayer::GameAdapter MakeAdapter();
 std::string Diagnostics();
 
-// Comandos de teste (arquivo de texto) e fantasmas; GameThreadTick roda uma vez por quadro na thread do jogo.
+// Test commands (text file) and ghosts; GameThreadTick runs once per frame on the game thread.
 void SetCommandFile(const std::wstring& path);
 void GameThreadTick();
 

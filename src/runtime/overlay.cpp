@@ -23,7 +23,7 @@
 namespace runtime::overlay {
 namespace {
 
-std::atomic<bool> g_dead{false}; // o jogo está fechando: não usa mais nada do mod
+std::atomic<bool> g_dead{false}; // the game is closing: stop using anything from the mod
 LogFn g_log = nullptr;
 const char* volatile g_stage = "início";
 void SetStage(const char* stage) { g_stage = stage; }
@@ -35,7 +35,7 @@ void Report(const char* where, const char* what) {
     }
 }
 
-// ---- ID3DXFont mínimo (a d3dx9_43.dll já vem carregada pelo jogo) ----
+// ---- Minimal ID3DXFont (d3dx9_43.dll is already loaded by the game) ----
 struct IFont : IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9**) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetDescA(void*) = 0;
@@ -102,9 +102,9 @@ void PopUtf8(std::string* s) {
     }
 }
 
-// ---- Matriz da câmera ----
-// O jogo manda a matriz (mundo x visão x projeção) aos shaders. A da paisagem (mundo = identidade) é a mais repetida
-// num quadro e projeta o P1 dentro da tela: essa é a visão x projeção usada para pôr os nomes.
+// ---- Camera matrix ----
+// The game sends the (world x view x projection) matrix to the shaders. The scenery's one (world = identity) is the
+// most repeated in a frame and projects P1 inside the screen: that is the view x projection used to place the names.
 struct Candidate {
     float m[16];
     int conv = 0;
@@ -117,7 +117,7 @@ DWORD g_render_thread = 0;
 std::atomic<bool> g_has_probe{false};
 float g_probe[3] = {};
 
-std::recursive_mutex g_mutex; // matriz escolhida, nomes, menu
+std::recursive_mutex g_mutex; // chosen matrix, names, menu
 float g_vp[16] = {};
 int g_vp_conv = -1, g_vp_count = 0;
 UINT g_vp_reg = 0;
@@ -141,11 +141,11 @@ bool Project(const float* m, int conv, const float p[3], float* sx, float* sy, f
 
 void Consider(UINT reg, const float* m) {
     if (g_cand_count >= 32) {
-        // procura só entre os que já tem
+        // only search among the existing ones
     }
     float p[3] = {g_probe[0], g_probe[1], g_probe[2]};
     for (int conv = 0; conv < 2; ++conv) {
-        // perspectiva: a linha/coluna do w não é (0,0,0,1)
+        // perspective: the w row/column is not (0,0,0,1)
         const float a = conv == 0 ? m[12] : m[3], b = conv == 0 ? m[13] : m[7], c = conv == 0 ? m[14] : m[11];
         if (std::fabs(a) + std::fabs(b) + std::fabs(c) < 0.1f) continue;
         float sx, sy, sz, sw;
@@ -212,13 +212,13 @@ struct Ui {
     ULONGLONG chat_until = 0;
 } g_ui;
 ApplyFn g_apply = nullptr;
-std::string g_pending_copy; // F5: copiado fora da trava (o Windows manda mensagens à janela durante a cópia)
+std::string g_pending_copy; // F5: copied outside the lock (Windows sends messages to the window while copying)
 unsigned g_frames = 0, g_draws = 0, g_keys = 0;
 std::string g_draw_fail;
 unsigned g_bb_w = 0, g_bb_h = 0;
 HWND g_window = nullptr;
 WNDPROC g_old_proc = nullptr;
-std::vector<int> g_menu_ids; // ids na ordem do menu (para selecionar/expulsar)
+std::vector<int> g_menu_ids; // ids in menu order (to select/kick)
 
 void Notice(const std::string& text) {
     g_ui.notice = text;
@@ -375,7 +375,7 @@ LRESULT WndProcImpl(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
     return CallWindowProcW(g_old_proc, window, msg, wparam, lparam);
 }
 
-// ---- Teclado do jogo (DirectInput): com o menu aberto o personagem não recebe as teclas ----
+// ---- Game keyboard (DirectInput): with the menu open the character does not get the keys ----
 std::mutex g_kb_mutex;
 std::map<void*, bool> g_is_keyboard;
 bool IsKeyboard(void* device) {
@@ -409,7 +409,7 @@ HRESULT STDMETHODCALLTYPE HookGetDataW(void* d, DWORD s, LPDIDEVICEOBJECTDATA da
     return FilterData(d, g_get_data_w(d, s, data, n, f), data, n);
 }
 
-// ---- Desenho ----
+// ---- Drawing ----
 IFont* g_font = nullptr;
 IFont* g_font_big = nullptr;
 IFont* g_font_tag = nullptr;
@@ -605,7 +605,7 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     line(buf);
     y += 6;
 
-    // campos editáveis
+    // editable fields
     const char* labels[4] = {"Sala", "Nick", "Senha", "Chat"};
     for (int f = 0; f < 4; ++f) {
         const bool active = ui.field == f;
@@ -619,7 +619,7 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     }
     y += 6;
 
-    // jogadores
+    // players
     std::snprintf(buf, sizeof(buf), "Jogadores (%d/16):", static_cast<int>(peers.size()) + 1);
     line(buf, 0xFFFFE14D);
     std::vector<int> ids;
@@ -799,7 +799,7 @@ bool InstallInput() {
         IDirectInputDevice8A* kb = nullptr;
         if (SUCCEEDED(di_a->CreateDevice(GUID_SysKeyboard, &kb, nullptr)) && kb) {
             void** vt = *reinterpret_cast<void***>(kb);
-            // A e W podem dividir a mesma tabela: não instala duas vezes
+            // A and W may share the same table: do not install twice
             if (vt[kGetState] != reinterpret_cast<void*>(&HookGetStateW)) {
                 Patch(vt, kGetState, reinterpret_cast<void*>(&HookGetStateA), &g_get_state_a);
                 Patch(vt, kGetData, reinterpret_cast<void*>(&HookGetDataA), &g_get_data_a);
@@ -811,19 +811,19 @@ bool InstallInput() {
     return ok;
 }
 
-// O dispositivo do jogo pode ser de outra classe do d3d9 (ex.: "pure device"), com outra tabela de métodos.
-// Cria dispositivos temporários em cada modo e instala os ganchos em todas as tabelas (sem tocar nos objetos do jogo).
+// The game's device may be another d3d9 class (e.g. "pure device"), with another method table.
+// Creates temporary devices in each mode and hooks every table (without touching the game's objects).
 std::map<void*, int> g_patched_tables;
 std::string g_find_log;
 
-// Desvio no início da função do d3d9 (a tabela de métodos do dispositivo é restaurada pelo jogo/d3d9).
-// Se a função já começa com um jmp (overlay da Steam), encadeia: o original passa a ser o destino desse jmp.
+// Detour at the start of the d3d9 function (the device's method table gets restored by the game/d3d9).
+// If the function already starts with a jmp (Steam overlay), chain: the original becomes that jmp's target.
 bool Detour(void* function, void* hook, void** original) {
     auto* code = static_cast<unsigned char*>(function);
     if (code[0] == 0xE9 && *reinterpret_cast<std::int32_t*>(code + 1) ==
                                static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(hook) -
                                                          reinterpret_cast<std::uintptr_t>(code) - 5))
-        return true; // já é nosso
+        return true; // already ours
     size_t copy = 0;
     if (code[0] == 0xE9) copy = 0;
     else if (code[0] == 0x6A && code[2] == 0xB8) copy = 7;        // push imm8; mov eax, imm32
@@ -891,7 +891,7 @@ HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
 } // namespace
 
 namespace {
-// Dispositivos temporários em cada modo (o jogo pode ter criado o dele antes da DLL entrar).
+// Temporary devices in each mode (the game may have created its own before the DLL came in).
 int PatchTempDevices() {
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
     if (!d3d) return 0;
@@ -923,8 +923,8 @@ int PatchTempDevices() {
         }
     }
     if (!patched) {
-        // Jogo em tela cheia já criado: um dispositivo de verdade não sai. O de referência nula usa o mesmo código
-        // do d3d9 para Present/Reset/constantes e não precisa da placa de vídeo.
+        // Fullscreen game already created: a real device cannot be made. The null reference one uses the same d3d9
+        // code for Present/Reset/constants and needs no graphics card.
         IDirect3DDevice9* device = nullptr;
         std::lock_guard lock(g_patch_mutex);
         if (SUCCEEDED(g_create_device(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_NULLREF, window,
@@ -955,7 +955,7 @@ bool Install(std::string* error) {
         if (error) *error = "Direct3DCreate9 falhou";
         return false;
     }
-    // Dispositivo criado pelo jogo depois de agora: ganchos direto na tabela dele.
+    // Device created by the game from now on: hooks straight on its table.
     const bool ok =
         Patch(*reinterpret_cast<void***>(d3d), 16, reinterpret_cast<void*>(&HookCreateDevice), &g_create_device);
     d3d->Release();
@@ -1011,7 +1011,7 @@ void GameTick() {
     }
 }
 void GameTickImpl() {
-    // Se a janela não manda WM_KEYDOWN (teclado exclusivo), lê o F1 direto.
+    // If the window gets no WM_KEYDOWN (exclusive keyboard), read F1 directly.
     static bool f1_was = false;
     bool saw_key;
     {

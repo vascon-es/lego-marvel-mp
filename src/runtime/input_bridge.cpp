@@ -56,8 +56,8 @@ std::atomic<std::uint32_t> g_inject_buttons{0};
 std::atomic<ULONGLONG> g_inject_until{0};
 
 DWORD WINAPI HookGetState(DWORD user_index, XINPUT_STATE* state) {
-    // O jogo consulta o controle 0 uma vez por quadro na thread principal: e ali que
-    // o multiplayer cria e move os personagens dos outros jogadores.
+    // The game polls controller 0 once per frame on the main thread: that is where
+    // the multiplayer creates and moves the other players' characters.
     if (user_index == 0) {
         if (auto callback = g_game_thread_callback) callback();
     }
