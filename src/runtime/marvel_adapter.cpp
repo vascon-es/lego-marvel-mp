@@ -456,6 +456,7 @@ struct Ghost {
 std::map<int, RemoteTarget> g_targets; // guarded by g_mutex (written by the network thread)
 std::map<int, Ghost> g_ghosts;         // game thread only
 std::vector<Ghost> g_pool;             // hidden characters kept for reuse
+std::string g_ghost_info;              // ghost summary for the status line (guarded by g_mutex)
 
 bool IsGhostObject(std::uintptr_t object) {
     for (const auto& [peer, ghost] : g_ghosts) if (ghost.object == object) return true;
@@ -523,18 +524,7 @@ std::uintptr_t CreateGhost(std::uintptr_t world, const RemoteTarget& target, std
         if (!CallTypeByName(name.c_str(), &type) || type < 0) continue;
         const float pos[16] = {target.pos.x, target.pos.y, target.pos.z, 1.0f};
         std::uintptr_t handle = 0;
-        // In story levels the game puts a new character in the empty Player 2 slot: it then gets swapped/hidden
-        // by the co-op logic (the ghost vanishes, only the nick shows). Put the slot back as it was.
-        const std::uintptr_t p2_slot = g_base + g_options.player_table_rva + 4u;
-        std::uint32_t p2_before = 0;
-        ReadU32(p2_slot, &p2_before);
-        const bool created_ok = CallCreate(world, type, pos, 0, &handle) && handle;
-        std::uint32_t p2_after = 0;
-        if (created_ok && ReadU32(p2_slot, &p2_after) && p2_after == handle - 0x248 && p2_after != p2_before) {
-            WriteU32(p2_slot, p2_before);
-            if (g_log) g_log("O jogo pôs o fantasma no lugar do Jogador 2; slot restaurado.");
-        }
-        if (!created_ok) { // 0 = character not loaded in the level
+        if (!CallCreate(world, type, pos, 0, &handle) || !handle) { // 0 = character not loaded in the level
             if (name == target.character) {
                 // Ask the game to load the friend's character; use the stand-in meanwhile.
                 const ULONGLONG now = GetTickCount64();
@@ -626,22 +616,6 @@ void UpdateGhosts() {
         g_pool.clear();
         g_world = world;
     }
-    {
-        // If the game took a ghost as Player 2 later on, give the slot back to its own character.
-        static std::uint32_t real_p2 = 0;
-        static bool logged = false;
-        const std::uintptr_t p2_slot = g_base + g_options.player_table_rva + 4u;
-        std::uint32_t p2 = 0;
-        if (ReadU32(p2_slot, &p2)) {
-            if (p2 && IsGhostObject(p2)) {
-                WriteU32(p2_slot, real_p2);
-                if (g_log && !logged) g_log("Fantasma estava no lugar do Jogador 2; slot restaurado.");
-                logged = true;
-            } else {
-                real_p2 = p2;
-            }
-        }
-    }
 
     std::map<int, RemoteTarget> targets;
     {
@@ -679,6 +653,12 @@ void UpdateGhosts() {
     for (const auto& [peer, target] : targets) {
         auto found = g_ghosts.find(peer);
         if (found != g_ghosts.end() && !GhostAlive(found->second, player_vtable)) {
+            if (g_log) {
+                std::uint32_t vt = 0;
+                ReadU32(found->second.object, &vt);
+                g_log("Fantasma " + found->second.shown + " (objeto " + Hex(found->second.object) +
+                      ") foi apagado pelo jogo; vtable agora " + Hex(vt) + ". Recriando.");
+            }
             g_ghosts.erase(found);
             found = g_ghosts.end();
         }
@@ -830,6 +810,7 @@ void UpdateGhosts() {
                 ghost.last_teleport = now;
                 ++g_teleports;
             } else {
+                if (g_log) g_log("Teleporte do fantasma " + ghost.shown + " falhou; recriando.");
                 g_ghosts.erase(found); // invalid character: recreate on the next frame
                 continue;
             }
@@ -1465,6 +1446,13 @@ void UpdateOverlay() {
     if (player && ReadVec(player + g_options.position_offset, &p1)) overlay::SetProbe(p1.x, p1.y + 1.0f, p1.z);
     std::vector<overlay::Tag> tags;
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_ghost_info.clear();
+    for (const auto& [peer, ghost] : g_ghosts) { // where each ghost really is (for the log)
+        Vec3 gp{};
+        const bool has = ghost.object && ReadVec(ghost.object + g_options.position_offset, &gp);
+        g_ghost_info += "; fantasma " + ghost.shown + " " + Hex(ghost.object) + (has ? " " + Pos(gp) : " (ilegivel)") +
+                        (InActiveList(ghost.object) ? " ativo" : " FORA-da-lista") + (ghost.hidden ? " escondido" : "");
+    }
     for (const auto& [peer, ghost] : g_ghosts) {
         if (!ghost.object || ghost.hidden) continue;
         Vec3 pos{};
@@ -1644,10 +1632,14 @@ std::string Diagnostics() {
         std::uint32_t raw = 0;
         ReadU32(g_base + g_options.player_table_rva + i * 4u, &raw);
         Vec3 pos{};
-        text += (i ? "; P2=" : "P1=") + Hex(raw);
+        text += (i ? "; ultimo=" : "P1=") + Hex(raw); // 0x1961CBC is the tail of the character list, not Player 2
         text += PlayerPos(i, &pos) ? " " + Pos(pos) : " (inválido)";
     }
     text += "; fase=" + (g_level.empty() ? std::string("?") : g_level);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        text += g_ghost_info;
+    }
     text += "; fantasmas=" + std::to_string(g_ghosts.size()) + " (criados " + std::to_string(g_created) +
             ", falhas " + std::to_string(g_failures) + ", teleportes " + std::to_string(g_teleports) + ", ações " + std::to_string(g_actions) + ", carregados " + std::to_string(g_loads) + ", objetos " + std::to_string(g_blowups.size()) + " quebrados enviados " +
             std::to_string(g_blowups_sent) + " recebidos " + std::to_string(g_blowups_applied) +
