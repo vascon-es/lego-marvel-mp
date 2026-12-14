@@ -22,7 +22,7 @@ Instalação analisada: `C:\Program Files (x86)\Steam\steamapps\common\LEGO Marv
 
 ## Servidor público
 
-O `marvel_mp.ini` já vem com `wss://lego-dimensions-mp-server.onrender.com`, o mesmo servidor do LEGO Dimensions (as salas do Marvel ficam separadas). O plano grátis do Render dorme após 15 min sem jogadores; a primeira conexão pode levar até 1 minuto.
+O `marvel_mp.ini` já vem com `wss://lego-marvel-mp-server.onrender.com`, o servidor próprio do mod no Render (criado pelo `render.yaml` deste repositório, a partir de `tools/mp_server`). Para hospedar o seu: no Render, New > Blueprint, escolha o seu fork e troque `Server=` no `marvel_mp.ini`. O plano grátis do Render dorme após 15 min sem jogadores; a primeira conexão pode levar até 1 minuto.
 
 ## Jogadores como fantasmas (até 16, sem co-op)
 

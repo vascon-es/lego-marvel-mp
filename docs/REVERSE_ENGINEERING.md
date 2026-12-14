@@ -55,9 +55,9 @@ O procedimento preferido é usar a rotina nativa de controle do jogo e reservar 
 
 ## Servidor
 
-O relay público é o mesmo do LEGO Dimensions (`wss://lego-dimensions-mp-server.onrender.com`, repositório privado
-vascon-es/lego-dimensions-mp-server, auto-deploy no push). Desde o commit 877242b ele aceita o protocolo 3 e guarda as
-salas do Marvel com prefixo próprio, então o mesmo código de sala não mistura os dois jogos. Testado no Render com
+O relay público agora é próprio: `wss://lego-marvel-mp-server.onrender.com`, serviço `lego-marvel-mp-server` no Render
+criado pelo `render.yaml` (raiz `tools/mp_server`, plano grátis). Antes era usado o relay do LEGO Dimensions, que aceita o
+protocolo 3 com salas separadas. Testado no Render com
 dois clientes protocolo 3.
 
 ## 2026-12-14 — criar personagens extras (fantasmas, sem co-op)

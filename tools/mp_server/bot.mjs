@@ -3,7 +3,7 @@
 //   node tools/mp_server/bot.mjs [quantidade] [personagem]
 // Variáveis: MP_SERVER (padrão: servidor público do Render), MP_ROOM (padrão MARVEL), MP_RADIUS (padrão 3),
 // MP_LEVEL (padrão: a mesma fase do jogador real, ex. "0:Manhattan"; outra fase = o bot não deve aparecer).
-const server = process.env.MP_SERVER || 'wss://lego-dimensions-mp-server.onrender.com';
+const server = process.env.MP_SERVER || 'wss://lego-marvel-mp-server.onrender.com';
 const room = process.env.MP_ROOM || 'MARVEL';
 const count = Math.max(1, Math.min(15, Number(process.argv[2] || 1)));
 const character = process.argv[3] || '-';

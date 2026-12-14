@@ -129,7 +129,7 @@ DWORD WorkerImpl() {
     DWORD username_length = UNLEN + 1;
     if (!GetUserNameW(username, &username_length)) wcscpy_s(username, L"Jogador");
 
-    const std::string server = Utf8(ReadSetting(ini.c_str(), L"Server", L"wss://lego-dimensions-mp-server.onrender.com"));
+    const std::string server = Utf8(ReadSetting(ini.c_str(), L"Server", L"wss://lego-marvel-mp-server.onrender.com"));
     const std::string room = Utf8(ReadSetting(ini.c_str(), L"Room", L"MARVEL"));
     const std::string name = Utf8(ReadSetting(ini.c_str(), L"Name", username, 128));
     const std::string password = Utf8(ReadSetting(ini.c_str(), L"Password", L"", 256));
