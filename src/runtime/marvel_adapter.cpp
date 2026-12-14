@@ -601,6 +601,21 @@ void UpdateGhosts() {
         warned = true;
     }
     if (!CheckLocalInWorld(p1)) return;
+    // Same character as a friend (e.g. both Hulk): the game's character swap can hand our own control to the
+    // ghost. That object is now us: stop driving it (otherwise we would be teleported onto the friend) and
+    // create a fresh ghost for the friend.
+    for (auto it = g_ghosts.begin(); it != g_ghosts.end();) {
+        if (it->second.object == p1) {
+            if (g_log) g_log("O jogo passou o controle para o fantasma " + it->second.shown + "; criando outro.");
+            it = g_ghosts.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_pool.begin(); it != g_pool.end();) {
+        if (it->object == p1) it = g_pool.erase(it);
+        else ++it;
+    }
     std::uint32_t player_vtable = 0;
     ReadU32(p1, &player_vtable);
     std::uintptr_t world = 0;
