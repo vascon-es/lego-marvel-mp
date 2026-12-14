@@ -7,6 +7,7 @@
 #include "runtime/input_bridge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -457,6 +458,8 @@ std::map<int, RemoteTarget> g_targets; // guarded by g_mutex (written by the net
 std::map<int, Ghost> g_ghosts;         // game thread only
 std::vector<Ghost> g_pool;             // hidden characters kept for reuse
 std::string g_ghost_info;              // ghost summary for the status line (guarded by g_mutex)
+std::atomic<bool> g_skip_cutscenes{false};
+std::atomic<std::uint16_t> g_skip_button{0x0010}; // XINPUT_GAMEPAD_START (command "skipbtn <hex>" changes it)
 
 bool IsGhostObject(std::uintptr_t object) {
     for (const auto& [peer, ghost] : g_ghosts) if (ghost.object == object) return true;
@@ -1300,6 +1303,11 @@ void RunCommand(const std::string& line) {
         in >> buttons >> ms;
         runtime::multiplayer::input_bridge::InjectLocalButtons(static_cast<std::uint16_t>(std::stoul(buttons, nullptr, 16)), ms);
         DevLog("pad " + buttons);
+    } else if (cmd == "skipbtn") { // skipbtn <XInput buttons hex>: button used to skip cutscenes
+        std::string buttons;
+        in >> buttons;
+        g_skip_button = static_cast<std::uint16_t>(std::stoul(buttons, nullptr, 16));
+        DevLog("botão de pular cutscene = " + buttons);
     } else if (cmd == "stateblk") { // stateblk <hex character> <type|-g hex global> <hex d0> <hex d1> <hex d2>
         std::string address, type_text, d0, d1, d2;
         in >> address >> type_text >> d0 >> d1 >> d2;
@@ -1438,6 +1446,9 @@ void PollCommands() {
 } // namespace
 
 void SetCommandFile(const std::wstring& path) { g_cmd_path = path; }
+void SetSkipCutscenes(bool on) {
+    if (g_skip_cutscenes.exchange(on) != on && g_log) g_log(on ? "Pular cutscenes: ligado." : "Pular cutscenes: desligado.");
+}
 // Names above the ghosts and P1 position (so the menu finds the camera matrix).
 void UpdateOverlay() {
     overlay::GameTick();
@@ -1468,10 +1479,59 @@ void UpdateOverlay() {
     overlay::SetTags(std::move(tags));
 }
 
+// ---- Cutscene skip (SkipCutscenes=1) ----
+// "Cutscene playing" is the game's own check (script condition CutScenePlaying, 0xE692C0 -> 0xC22BE0):
+// manager [0x181D7D8], current cutscene at +0xC4, playing while its +0x10 != 0 (or [0x14FB110] != -1 for movies).
+// To skip, the mod presses the skip button for the player (XInput, controller 0) while the cutscene plays:
+// first press shows the game's skip prompt, the next one confirms. At most 4 presses per cutscene.
+constexpr std::uintptr_t kVaCutsceneManager = 0x181D7D8, kVaCutsceneMovie = 0x14FB110;
+
+bool CutscenePlaying(std::uintptr_t* id) {
+    std::uint32_t manager = 0, current = 0, active = 0, movie = 0xFFFFFFFF;
+    *id = 0;
+    if (!ReadU32(Rebase(kVaCutsceneManager), &manager) || manager < 0x10000) return false;
+    if (ReadU32(manager + 0xC4, &current) && current >= 0x10000 && ReadU32(current + 0x10, &active) && active) {
+        *id = current;
+        return true;
+    }
+    if (ReadU32(Rebase(kVaCutsceneMovie), &movie) && movie != 0xFFFFFFFF) {
+        *id = 0x80000000u | movie;
+        return true;
+    }
+    return false;
+}
+
+void UpdateCutsceneSkip() {
+    static std::uintptr_t seen = 0;
+    static ULONGLONG seen_at = 0, last_press = 0;
+    static unsigned presses = 0;
+    std::uintptr_t id = 0;
+    const bool playing = CutscenePlaying(&id);
+    const ULONGLONG now = GetTickCount64();
+    if (!playing) {
+        if (seen && g_log) g_log("Cutscene terminou (" + std::to_string(presses) + " toque(s) de pular).");
+        seen = 0;
+        return;
+    }
+    if (id != seen) {
+        seen = id;
+        seen_at = now;
+        presses = 0;
+        if (g_log) g_log("Cutscene começou (" + Hex(id) + ")" + (g_skip_cutscenes ? "; pulando." : "."));
+        return;
+    }
+    if (!g_skip_cutscenes || presses >= 4 || now - seen_at < 800 || now - last_press < 900) return;
+    ++presses;
+    last_press = now;
+    runtime::multiplayer::input_bridge::InjectLocalButtons(g_skip_button.load(), 150);
+}
+
 void GameThreadTickImpl() {
     if (!g_ready) return;
     g_game_thread = GetCurrentThreadId();
     PollCommands();
+    overlay::Stage("cutscene");
+    UpdateCutsceneSkip();
     overlay::Stage("fantasmas");
     if (g_options.ghosts) UpdateGhosts();
     overlay::Stage("objetos");

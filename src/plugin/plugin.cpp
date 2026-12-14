@@ -187,6 +187,7 @@ DWORD WorkerImpl() {
         const ULONGLONG tick = GetTickCount64();
         if (!apply && tick >= next_ini_check) {
             next_ini_check = tick + 1500;
+            runtime::marvel::SetSkipCutscenes(GetPrivateProfileIntW(L"Multiplayer", L"SkipCutscenes", 0, ini.c_str()) != 0);
             const std::string r = Utf8(ReadSetting(ini.c_str(), L"Room", L"MARVEL"));
             const std::string n = Utf8(ReadSetting(ini.c_str(), L"Name", username, 128));
             const std::string pw = Utf8(ReadSetting(ini.c_str(), L"Password", L"", 256));

@@ -24,6 +24,8 @@ std::string Diagnostics();
 
 // Test commands (text file) and ghosts; GameThreadTick runs once per frame on the game thread.
 void SetCommandFile(const std::wstring& path);
+// Skips in-engine cutscenes as soon as they start (SkipCutscenes=1 in marvel_mp.ini; can change at any time).
+void SetSkipCutscenes(bool on);
 void GameThreadTick();
 
 } // namespace runtime::marvel

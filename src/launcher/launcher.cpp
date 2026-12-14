@@ -177,7 +177,7 @@ constexpr COLORREF kBg = RGB(16, 22, 36), kPanel = RGB(28, 36, 56), kRed = RGB(1
                    kGray = RGB(52, 62, 86), kGrayHot = RGB(70, 82, 110), kText = RGB(240, 240, 245),
                    kMuted = RGB(150, 160, 184), kYellow = RGB(255, 225, 77);
 enum Id {
-    kNick = 100, kCreate, kJoin, kContinue, kCode, kPassword, kPlay, kBack, kCopy, kHostPassword,
+    kNick = 100, kCreate, kJoin, kContinue, kCode, kPassword, kPlay, kBack, kCopy, kHostPassword, kSkip,
     kLabelTitle = 200, kLabelSub, kLabelNick, kLabelCode, kLabelPass, kLabelBig, kLabelStatus, kLabelHint
 };
 enum Page { kHome, kCreatePage, kJoinPage, kRunning };
@@ -232,6 +232,9 @@ std::wstring Upper(std::wstring text) {
 }
 
 void SetText(int id, const std::wstring& text) { SetWindowTextW(GetDlgItem(g_main, id), text.c_str()); }
+// Cutscene skip: saved in the ini, the mod reads it every 1.5 s (works with the game already open).
+bool SkipCutscenes() { return ReadIni(L"SkipCutscenes", L"0") == L"1"; }
+std::wstring SkipText() { return SkipCutscenes() ? L"Skip cutscenes: ON" : L"Skip cutscenes: OFF"; }
 void Show(int id, bool show) { ShowWindow(GetDlgItem(g_main, id), show ? SW_SHOW : SW_HIDE); }
 
 void CopyToClipboard(const std::wstring& text) {
@@ -251,6 +254,7 @@ void Layout(Page page) {
     const bool home = page == kHome, create = page == kCreatePage, join = page == kJoinPage, running = page == kRunning;
     Show(kLabelNick, home); Show(kNick, home);
     Show(kCreate, home); Show(kJoin, home);
+    Show(kSkip, home);
     const std::wstring last = ReadIni(L"Room", L"");
     Show(kContinue, home && !last.empty());
     if (!last.empty()) SetText(kContinue, L"Continue in the last room:  " + last);
@@ -412,6 +416,7 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
         MakeButton(L"Create room", 28, 162, W - 56, 54, kCreate);
         MakeButton(L"Join a room", 28, 226, W - 56, 54, kJoin);
         MakeButton(L"Continue in the last room", 28, 290, W - 56, 40, kContinue);
+        MakeButton(SkipText().c_str(), 28, 340, W - 56, 36, kSkip);
         // create
         Make(L"STATIC", L"", SS_CENTER, 28, 110, W - 56, 70, kLabelBig, g_font_code);
         MakeButton(L"Copy code", 180, 184, W - 360, 34, kCopy);
@@ -464,6 +469,11 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
         case kJoin: Layout(kJoinPage); break;
         case kContinue: Play(ReadIni(L"Room", L""), ReadIni(L"Password", L"")); break;
         case kBack: Layout(kHome); break;
+        case kSkip:
+            WriteIni(L"SkipCutscenes", SkipCutscenes() ? L"0" : L"1");
+            SetText(kSkip, SkipText());
+            InvalidateRect(GetDlgItem(window, kSkip), nullptr, TRUE);
+            break;
         case kCopy:
             CopyToClipboard(g_room_code);
             SetText(kLabelStatus, L"Code copied!");
