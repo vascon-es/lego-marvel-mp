@@ -507,6 +507,8 @@ const char* const kFallbackCharacters[] = {"Hulk", "SpiderMan", "Shield_Drone"};
 constexpr std::uintptr_t kVaActiveCharacters = 0x1999970; // list of the active characters in the level
 constexpr unsigned kAngleOffset = 0x94;                     // u16: character facing (0x4000 = 90°)
 constexpr unsigned kWantedVelocity = 0x300; // velocity requested by the controller (x, y, z, 1), max ~2.5
+constexpr unsigned kBodyOffset = 0x184;   // character -> physics body; the game copies body+0x70 to +0x50
+constexpr unsigned kBodyPosition = 0x70;
 constexpr unsigned kVelocity = 0x320;       // actual velocity; the walk/run animation follows it
 constexpr float kAngleToRadians = 6.28318530718f / 65536.0f;
 
@@ -855,6 +857,12 @@ void UpdateGhosts() {
                 const float k = std::min(1.0f, dt * 8.0f); // ~0.12 s to close a gap
                 ghost.wrote = {here.x + gx * k, here.y + gy * k, here.z + gz * k};
                 ghost.has_wrote = WriteVec(ghost.object + g_options.position_offset, ghost.wrote);
+                // +0x50 is only a copy: every frame the game copies it back from the physics body ([+0x184],
+                // matrix at +0x40, position at +0x70, centre a bit above the feet). Move the body by the same step.
+                std::uint32_t body = 0;
+                Vec3 centre{};
+                if (ReadU32(ghost.object + kBodyOffset, &body) && body && ReadVec(body + kBodyPosition, &centre))
+                    WriteVec(body + kBodyPosition, {centre.x + gx * k, centre.y + gy * k, centre.z + gz * k});
             }
             WriteFloat(ghost.object + kWantedVelocity, target.vel_x);
             WriteFloat(ghost.object + kWantedVelocity + 8, target.vel_z);
