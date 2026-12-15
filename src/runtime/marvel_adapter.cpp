@@ -439,6 +439,11 @@ struct RemoteTarget {
     std::uint32_t action_d0 = 0, action_d1 = 0;
     int action = -1, action_sub = -1; // friend's current state type (+0x41C) and subtype (+0x420); ground velocity (+0x320/+0x328) drives the walk animation
     ULONGLONG updated = 0;
+    // Snapshot buffer: every position received, with the local time it arrived. The ghost is shown
+    // kInterpDelayMs in the past, interpolated between the two samples around that moment, so uneven
+    // packet timing never makes it jump.
+    struct Sample { ULONGLONG t; Vec3 pos; float vx, vz; int angle; };
+    std::deque<Sample> samples;
 };
 struct Ghost {
     std::uintptr_t object = 0; // character object (same class as P1)
@@ -487,8 +492,8 @@ ULONGLONG g_motion_logged = 0;
 constexpr std::size_t kMaxGhosts = 15;
 // Animation tests (commands "ghostmode" and "poke"): 0 = teleport only, 1 = teleport + velocity,
 // 2 = velocity, teleport only when far, 3 = moved like the AI, 4 = position slid every frame,
-// 5 = steered like a controller, LEGO Dimensions MP style (default).
-int g_ghost_mode = 5;
+// 5 = steered like a controller, 6 = puppet: interpolated network position fixed after physics (default).
+int g_ghost_mode = 6;
 bool g_sync_actions = true; // replay the friend's actions on the ghost (command "actions 0" turns it off)
 std::vector<std::pair<unsigned, float>> g_pokes; // written on every ghost every frame
 constexpr float kHiddenDepth = -10000.0f;
@@ -614,6 +619,91 @@ bool CheckLocalInWorld(std::uintptr_t p1) {
     return g_world_ready;
 }
 
+// ---- Ghost puppets -------------------------------------------------------------------------------------
+// Every frame, after the physics step, the game copies each character's position from its physics body
+// ([character+0x184], position at +0x70, height at +0x14C plus a centre offset at +0x128) to character+0x50
+// (call at 0x9587FD to 0xEAA800). That call is redirected here: for ghosts the copy is replaced by the
+// network position, and the body is put there too, so physics, AI and collisions can never move a ghost.
+constexpr std::uintptr_t kVaBodyCopyCall = 0x9587FD, kVaBodyCopy = 0xEAA800;
+struct PuppetSlot { std::uintptr_t object; float x, y, z; };
+PuppetSlot g_puppets[32] = {};
+unsigned g_puppet_count = 0;  // written only by the game thread
+std::uintptr_t g_body_copy = 0;
+bool g_puppet_hooked = false;
+unsigned g_puppet_frames = 0;
+
+void __fastcall BodyCopyHook(void* body, void* /*edx*/, float* dest) {
+    reinterpret_cast<void(__thiscall*)(void*, float*)>(g_body_copy)(body, dest);
+    const std::uintptr_t character = reinterpret_cast<std::uintptr_t>(dest) - 0x50;
+    for (unsigned i = 0; i < g_puppet_count; ++i) {
+        const PuppetSlot& slot = g_puppets[i];
+        if (slot.object != character) continue;
+        __try {
+            auto* b = static_cast<unsigned char*>(body);
+            const float centre = *reinterpret_cast<float*>(b + 0x128);
+            dest[0] = slot.x;
+            dest[1] = slot.y;
+            dest[2] = slot.z;
+            *reinterpret_cast<float*>(b + 0x70) = slot.x;
+            *reinterpret_cast<float*>(b + 0x74) = slot.y - centre;
+            *reinterpret_cast<float*>(b + 0x78) = slot.z;
+            *reinterpret_cast<float*>(b + 0x14C) = slot.y - centre;
+            ++g_puppet_frames;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        return;
+    }
+}
+
+bool InstallPuppetHook() {
+    if (g_puppet_hooked) return true;
+    auto* site = reinterpret_cast<std::uint8_t*>(Rebase(kVaBodyCopyCall));
+    if (site[0] != 0xE8) return false;
+    const std::uintptr_t current = reinterpret_cast<std::uintptr_t>(site + 5) + *reinterpret_cast<std::int32_t*>(site + 1);
+    if (current != Rebase(kVaBodyCopy)) return false; // not the expected game code
+    g_body_copy = current;
+    DWORD old = 0;
+    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    *reinterpret_cast<std::int32_t*>(site + 1) =
+        static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(&BodyCopyHook) - reinterpret_cast<std::uintptr_t>(site + 5));
+    VirtualProtect(site, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    g_puppet_hooked = true;
+    return true;
+}
+
+// Position shown for a friend now: the buffered samples kInterpDelayMs ago, interpolated (or, if the buffer
+// ran dry, the last one carried forward by its velocity for at most 250 ms).
+constexpr ULONGLONG kInterpDelayMs = 120;
+bool SamplePosition(const std::deque<RemoteTarget::Sample>& samples, ULONGLONG now, Vec3* pos, float* vx, float* vz, int* angle) {
+    if (samples.empty()) return false;
+    const ULONGLONG t = now > kInterpDelayMs ? now - kInterpDelayMs : 0;
+    if (t <= samples.front().t) {
+        const auto& s = samples.front();
+        *pos = s.pos; *vx = s.vx; *vz = s.vz; *angle = s.angle;
+        return true;
+    }
+    for (std::size_t i = 1; i < samples.size(); ++i) {
+        const auto& a = samples[i - 1];
+        const auto& b = samples[i];
+        if (t > b.t) continue;
+        const float f = b.t > a.t ? static_cast<float>(t - a.t) / static_cast<float>(b.t - a.t) : 1.0f;
+        pos->x = a.pos.x + (b.pos.x - a.pos.x) * f;
+        pos->y = a.pos.y + (b.pos.y - a.pos.y) * f;
+        pos->z = a.pos.z + (b.pos.z - a.pos.z) * f;
+        *vx = a.vx + (b.vx - a.vx) * f;
+        *vz = a.vz + (b.vz - a.vz) * f;
+        const int turn = ((b.angle - a.angle + 0x8000) & 0xffff) - 0x8000;
+        *angle = (a.angle + static_cast<int>(turn * f)) & 0xffff;
+        return true;
+    }
+    const auto& s = samples.back();
+    const float ahead = std::min(static_cast<float>(t - s.t), 250.0f) / 1000.0f / kVelocityPerUnit;
+    *pos = {s.pos.x + s.vx * ahead, s.pos.y, s.pos.z + s.vz * ahead};
+    *vx = s.vx; *vz = s.vz; *angle = s.angle;
+    return true;
+}
+
 void UpdateGhosts() {
     {
         const ULONGLONG t = GetTickCount64();
@@ -628,6 +718,10 @@ void UpdateGhosts() {
                               g_motion.gap / n, g_motion.gap_max, g_motion.tp_first, g_motion.tp_far, g_motion.tp_height);
                 g_log(line);
             }
+            if (g_motion_logged && g_log && g_puppet_frames)
+                g_log("Fantasmas (boneco): " + std::to_string(g_puppet_frames) + " posições aplicadas depois da física em 5 s; teleportes " +
+                      std::to_string(g_teleports) + ".");
+            g_puppet_frames = 0;
             g_motion = {};
             g_motion_logged = t;
         }
@@ -640,6 +734,12 @@ void UpdateGhosts() {
         if (!warned) g_log("Aviso: não deu para desviar a troca de estado; ações não serão enviadas.");
         warned = true;
     }
+    if (!g_puppet_hooked && !InstallPuppetHook() && g_log) {
+        static bool warned = false;
+        if (!warned) g_log("Aviso: gancho dos fantasmas não instalado; eles vão andar pela física do jogo.");
+        warned = true;
+    }
+    g_puppet_count = 0; // rebuilt below for the ghosts of this frame
     if (!CheckLocalInWorld(p1)) return;
     // Same character as a friend (e.g. both Hulk): the game's character swap can hand our own control to the
     // ghost. That object is now us: stop driving it (otherwise we would be teleported onto the friend) and
@@ -824,6 +924,34 @@ void UpdateGhosts() {
                     ++g_failures;
                 }
             }
+        }
+        if (g_ghost_mode == 6 && g_puppet_hooked) {
+            // Puppet: shown where the friend was kInterpDelayMs ago (smooth), placed after the physics step by
+            // BodyCopyHook. Velocity and facing are copied so the walk/run animation plays.
+            Vec3 pos{};
+            float vx = 0.0f, vz = 0.0f;
+            int angle = target.angle;
+            if (!SamplePosition(target.samples, now, &pos, &vx, &vz, &angle)) { pos = target.pos; vx = target.vel_x; vz = target.vel_z; }
+            Vec3 here{};
+            const bool readable = ReadVec(ghost.object + g_options.position_offset, &here);
+            const float off_by = readable ? std::fabs(here.x - pos.x) + std::fabs(here.y - pos.y) + std::fabs(here.z - pos.z) : 1e9f;
+            if (ghost.last_teleport == 0 || off_by > 1.5f) {
+                // First frame or the game moved it somewhere else entirely (level reload): a real teleport resets
+                // the game's own state for the character.
+                if (now - ghost.last_teleport > 500 && CallTeleport(ghost.object, pos, angle, kTeleportFlags)) {
+                    ghost.last_teleport = now;
+                    ++g_teleports;
+                }
+            }
+            if (g_puppet_count < std::size(g_puppets)) g_puppets[g_puppet_count++] = {ghost.object, pos.x, pos.y, pos.z};
+            WriteFloat(ghost.object + kWantedVelocity, 0.0f);
+            WriteFloat(ghost.object + kWantedVelocity + 8, 0.0f);
+            WriteFloat(ghost.object + kVelocity, vx);
+            WriteFloat(ghost.object + kVelocity + 8, vz);
+            std::uint32_t angle_word = 0;
+            if (ReadU32(ghost.object + kAngleOffset, &angle_word))
+                WriteU32(ghost.object + kAngleOffset, (angle_word & 0xFFFF0000u) | (static_cast<std::uint32_t>(angle) & 0xFFFFu));
+            continue;
         }
         if (g_ghost_mode == 5) {
             // Same as the LEGO Dimensions MP: the ghost is never moved by writing its position. Every frame it gets
@@ -1868,6 +1996,21 @@ multiplayer::GameAdapter MakeAdapter() {
         target.name = remote.name;
         target.level = remote.state.level;
         target.updated = GetTickCount64();
+        {
+            auto& samples = target.samples;
+            const bool same = !samples.empty() && samples.back().pos.x == target.pos.x &&
+                              samples.back().pos.y == target.pos.y && samples.back().pos.z == target.pos.z &&
+                              samples.back().angle == target.angle;
+            // Teleported or a new level (> ~11 m in one packet): start the buffer over.
+            if (!samples.empty()) {
+                const Vec3& b = samples.back().pos;
+                const float jump = std::fabs(b.x - target.pos.x) + std::fabs(b.y - target.pos.y) + std::fabs(b.z - target.pos.z);
+                if (jump > 0.5f) samples.clear();
+            }
+            if (!same || samples.empty() || target.updated - samples.back().t > 100)
+                samples.push_back({target.updated, target.pos, target.vel_x, target.vel_z, target.angle});
+            while (samples.size() > 64 || (samples.size() > 2 && target.updated - samples[1].t > 2000)) samples.pop_front();
+        }
     };
     adapter.capture_events = []() {
         std::vector<std::string> events;
