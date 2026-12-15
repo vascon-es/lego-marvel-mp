@@ -6,6 +6,8 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include "runtime/save_files.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -706,6 +708,9 @@ void Session(HINTERNET session) {
     auto last_keepalive = std::chrono::steady_clock::now();
     auto last_ping = last_keepalive - std::chrono::seconds(2);
     auto last_state = last_keepalive;
+    auto last_save_check = last_keepalive - std::chrono::seconds(10);
+    std::string uploaded_save; // which save (path + time + size) the server has from us
+    std::wstring saved_games;
     while (!g_stop && alive && !g_end_session) {
         P2PTick(Now());
         std::string state;
@@ -732,6 +737,35 @@ void Session(HINTERNET session) {
         bool sent = true;
         for (const std::string& c : commands) sent = sent && SendText(ws, c);
         if (!sent) break;
+        // Host's save: while we own the room the server keeps our newest save, and the launcher of whoever joins
+        // downloads it before their game loads, so everyone plays on the host's save. Sent again when it changes.
+        if (now - last_save_check > std::chrono::seconds(5)) {
+            last_save_check = now;
+            if (g_self && g_owner == g_self) {
+                if (saved_games.empty()) saved_games = savefiles::SavedGamesDir();
+                savefiles::SaveFile newest;
+                std::string data;
+                if (!saved_games.empty() && savefiles::Newest(saved_games, &newest)) {
+                    char key[96];
+                    std::snprintf(key, sizeof key, "|%08lX%08lX|%llu", newest.time.dwHighDateTime, newest.time.dwLowDateTime,
+                                  newest.size);
+                    std::string path;
+                    for (wchar_t c : newest.relative) path += c == L'\\' ? '/' : static_cast<char>(c);
+                    if (path + key != uploaded_save && savefiles::ReadAll(saved_games + L"\\" + newest.relative, &data)) {
+                        const std::string base64 = savefiles::Base64Encode(data);
+                        constexpr std::size_t kPiece = 48000;
+                        const std::size_t count = (base64.size() + kPiece - 1) / kPiece;
+                        for (std::size_t i = 0; i < count && sent; ++i)
+                            sent = SendText(ws, "S|" + std::to_string(i) + "|" + std::to_string(count) + "|" + path + "|" +
+                                                    base64.substr(i * kPiece, kPiece));
+                        if (!sent) break;
+                        uploaded_save = path + key;
+                    }
+                }
+            } else {
+                uploaded_save.clear();
+            }
+        }
         // direct to whoever has a P2P path; through the server only if someone is still missing
         if (!state.empty() && SendStateDirect(state)) {
             if (!SendText(ws, "s|" + state)) break;

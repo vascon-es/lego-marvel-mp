@@ -4,6 +4,8 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -104,10 +106,73 @@ void OnInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned
 }
 void LogLine(const std::string& line) { Log(line); }
 
+// Crash report: when the game is about to close on an error nobody handled, the log gets where it happened
+// (module + offset), the mod's last step and the stack, so a crash on a friend's PC can be found from their log.
+std::string ModuleOffset(const void* address) {
+    HMODULE module = nullptr;
+    char buf[MAX_PATH + 32];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(address), &module) || !module) {
+        std::snprintf(buf, sizeof(buf), "%08X", static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(address)));
+        return buf;
+    }
+    wchar_t name[MAX_PATH]{};
+    GetModuleFileNameW(module, name, MAX_PATH);
+    const wchar_t* base = wcsrchr(name, L'\\');
+    std::snprintf(buf, sizeof(buf), "%ls+%X", base ? base + 1 : name,
+                  static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(module)));
+    return buf;
+}
+LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
+std::atomic<bool> g_crash_logged{false};
+LONG WINAPI OnCrash(EXCEPTION_POINTERS* info) {
+    if (!g_crash_logged.exchange(true) && info && info->ExceptionRecord) {
+        const EXCEPTION_RECORD* r = info->ExceptionRecord;
+        char head[256];
+        std::snprintf(head, sizeof(head), "CRASH: erro %08X em %s", static_cast<unsigned>(r->ExceptionCode),
+                      ModuleOffset(r->ExceptionAddress).c_str());
+        std::string line = head;
+        if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2) {
+            std::snprintf(head, sizeof(head), " (%s no endereço %08X)", r->ExceptionInformation[0] == 1 ? "escrita" : "leitura",
+                          static_cast<unsigned>(r->ExceptionInformation[1]));
+            line += head;
+        }
+        if (info->ContextRecord) {
+            const CONTEXT* c = info->ContextRecord;
+            std::snprintf(head, sizeof(head), "; eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X ebp=%08X esp=%08X",
+                          static_cast<unsigned>(c->Eax), static_cast<unsigned>(c->Ebx), static_cast<unsigned>(c->Ecx),
+                          static_cast<unsigned>(c->Edx), static_cast<unsigned>(c->Esi), static_cast<unsigned>(c->Edi),
+                          static_cast<unsigned>(c->Ebp), static_cast<unsigned>(c->Esp));
+            line += head;
+            // Return addresses on the stack that point into code: a rough call stack.
+            std::string trace;
+            const auto* stack = reinterpret_cast<const std::uintptr_t*>(c->Esp);
+            int found = 0;
+            for (int i = 0; i < 256 && found < 12; ++i) {
+                std::uintptr_t value = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), stack + i, &value, sizeof(value), nullptr)) break;
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (!value || !VirtualQuery(reinterpret_cast<void*>(value), &mbi, sizeof(mbi)) ||
+                    !(mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE))) continue;
+                trace += " " + ModuleOffset(reinterpret_cast<void*>(value));
+                ++found;
+            }
+            line += "; pilha:" + trace;
+        }
+        Log(line + "; etapa do mod: " + runtime::overlay::LastStage() + ", thread " + std::to_string(GetCurrentThreadId()));
+    }
+    return g_previous_filter ? g_previous_filter(info) : EXCEPTION_CONTINUE_SEARCH;
+}
+void InstallCrashLog() {
+    const LPTOP_LEVEL_EXCEPTION_FILTER previous = SetUnhandledExceptionFilter(OnCrash);
+    if (previous != OnCrash) g_previous_filter = previous; // the game (or Steam) put its own: keep calling it after ours
+}
+
 DWORD WorkerImpl();
 DWORD WINAPI Worker(void*) {
     std::signal(SIGABRT, OnAbort);
     _set_invalid_parameter_handler(OnInvalidParameter);
+    InstallCrashLog();
     runtime::overlay::SetLog(&LogLine);
     try {
         return WorkerImpl();
@@ -216,6 +281,7 @@ DWORD WorkerImpl() {
                 std::to_string(runtime::multiplayer::RemotePlayers().size()) + "; " +
                 runtime::marvel::Diagnostics());
             next_status = now + 5000;
+            InstallCrashLog(); // again: the game may replace it after starting
         }
         Sleep(16);
     }

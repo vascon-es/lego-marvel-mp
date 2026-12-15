@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <cmath>
 #include <cstring>
@@ -424,6 +425,11 @@ bool CallTeleport(std::uintptr_t character, const Vec3& pos, int angle, int flag
 }
 
 
+// Sub-millisecond clock for the ghosts' movement (GetTickCount64 only moves in ~16 ms steps).
+double NowMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 // ---------------------------------------------------------------------------
 // Ghosts: one extra character per remote player, as in LEGO Dimensions (no co-op).
 struct RemoteTarget {
@@ -439,11 +445,16 @@ struct RemoteTarget {
     std::uint32_t action_d0 = 0, action_d1 = 0;
     int action = -1, action_sub = -1; // friend's current state type (+0x41C) and subtype (+0x420); ground velocity (+0x320/+0x328) drives the walk animation
     ULONGLONG updated = 0;
-    // Snapshot buffer: every position received, with the local time it arrived. The ghost is shown
-    // kInterpDelayMs in the past, interpolated between the two samples around that moment, so uneven
-    // packet timing never makes it jump.
-    struct Sample { ULONGLONG t; Vec3 pos; float vx, vz; int angle; };
+    // Snapshot buffer: every position received, stamped with the moment the friend's game captured it (their
+    // clock moved onto ours through the smallest delay seen), on a sub-millisecond clock. The ghost is shown
+    // kInterpDelayMs in the past, interpolated between the two samples around that moment, so neither uneven
+    // packet arrival nor the 16 ms GetTickCount steps make it stutter.
+    struct Sample { double t; Vec3 pos; float vx, vz; int angle; };
     std::deque<Sample> samples;
+    bool has_clock = false;
+    std::uint32_t last_sent = 0; // friend's clock (ms) in the last packet
+    double sender_ms = 0.0;      // the same, unwrapped
+    double clock_offset = 0.0;   // our clock - their clock, smallest seen (creeps up slowly to follow route changes)
 };
 struct Ghost {
     std::uintptr_t object = 0; // character object (same class as P1)
@@ -684,10 +695,10 @@ bool InstallPuppetHook() {
 
 // Position shown for a friend now: the buffered samples kInterpDelayMs ago, interpolated (or, if the buffer
 // ran dry, the last one carried forward by its velocity for at most 250 ms).
-constexpr ULONGLONG kInterpDelayMs = 120;
-bool SamplePosition(const std::deque<RemoteTarget::Sample>& samples, ULONGLONG now, Vec3* pos, float* vx, float* vz, int* angle) {
+constexpr double kInterpDelayMs = 110.0;
+bool SamplePosition(const std::deque<RemoteTarget::Sample>& samples, double now, Vec3* pos, float* vx, float* vz, int* angle) {
     if (samples.empty()) return false;
-    const ULONGLONG t = now > kInterpDelayMs ? now - kInterpDelayMs : 0;
+    const double t = now - kInterpDelayMs;
     if (t <= samples.front().t) {
         const auto& s = samples.front();
         *pos = s.pos; *vx = s.vx; *vz = s.vz; *angle = s.angle;
@@ -697,7 +708,7 @@ bool SamplePosition(const std::deque<RemoteTarget::Sample>& samples, ULONGLONG n
         const auto& a = samples[i - 1];
         const auto& b = samples[i];
         if (t > b.t) continue;
-        const float f = b.t > a.t ? static_cast<float>(t - a.t) / static_cast<float>(b.t - a.t) : 1.0f;
+        const float f = b.t > a.t ? static_cast<float>((t - a.t) / (b.t - a.t)) : 1.0f;
         pos->x = a.pos.x + (b.pos.x - a.pos.x) * f;
         pos->y = a.pos.y + (b.pos.y - a.pos.y) * f;
         pos->z = a.pos.z + (b.pos.z - a.pos.z) * f;
@@ -708,7 +719,7 @@ bool SamplePosition(const std::deque<RemoteTarget::Sample>& samples, ULONGLONG n
         return true;
     }
     const auto& s = samples.back();
-    const float ahead = std::min(static_cast<float>(t - s.t), 250.0f) / 1000.0f / kVelocityPerUnit;
+    const float ahead = static_cast<float>(std::min(t - s.t, 250.0)) / 1000.0f / kVelocityPerUnit;
     *pos = {s.pos.x + s.vx * ahead, s.pos.y, s.pos.z + s.vz * ahead};
     *vx = s.vx; *vz = s.vz; *angle = s.angle;
     return true;
@@ -941,7 +952,7 @@ void UpdateGhosts() {
             Vec3 pos{};
             float vx = 0.0f, vz = 0.0f;
             int angle = target.angle;
-            if (!SamplePosition(target.samples, now, &pos, &vx, &vz, &angle)) { pos = target.pos; vx = target.vel_x; vz = target.vel_z; }
+            if (!SamplePosition(target.samples, NowMs(), &pos, &vx, &vz, &angle)) { pos = target.pos; vx = target.vel_x; vz = target.vel_z; }
             Vec3 here{};
             const bool readable = ReadVec(ghost.object + g_options.position_offset, &here);
             const float off_by = readable ? std::fabs(here.x - pos.x) + std::fabs(here.y - pos.y) + std::fabs(here.z - pos.z) : 1e9f;
@@ -2007,19 +2018,39 @@ multiplayer::GameAdapter MakeAdapter() {
         target.level = remote.state.level;
         target.updated = GetTickCount64();
         {
+            const double arrival = NowMs();
+            double t = arrival;
+            const std::uint32_t sent = remote.state.time_ms;
+            if (sent) {
+                const std::int32_t step = static_cast<std::int32_t>(sent - target.last_sent);
+                if (target.has_clock && step <= 0 && step > -10000) return; // duplicate or late (out of order): skip
+                if (!target.has_clock || step >= 10000 || step <= -10000) { // first packet, or their game restarted
+                    target.has_clock = true;
+                    target.sender_ms = sent;
+                    target.clock_offset = arrival - target.sender_ms;
+                    target.samples.clear();
+                } else {
+                    target.sender_ms += step;
+                }
+                target.last_sent = sent;
+                const double offset = arrival - target.sender_ms;
+                // Smallest delay seen = the fastest the network ever delivered; creep up 0.05 ms per packet so a
+                // lasting change of route is followed in a few seconds.
+                target.clock_offset = std::min(offset, target.clock_offset + 0.05);
+                t = target.sender_ms + target.clock_offset;
+            } else {
+                target.has_clock = false;
+            }
             auto& samples = target.samples;
-            const bool same = !samples.empty() && samples.back().pos.x == target.pos.x &&
-                              samples.back().pos.y == target.pos.y && samples.back().pos.z == target.pos.z &&
-                              samples.back().angle == target.angle;
             // Teleported or a new level (> ~11 m in one packet): start the buffer over.
             if (!samples.empty()) {
                 const Vec3& b = samples.back().pos;
                 const float jump = std::fabs(b.x - target.pos.x) + std::fabs(b.y - target.pos.y) + std::fabs(b.z - target.pos.z);
                 if (jump > 0.5f) samples.clear();
             }
-            if (!same || samples.empty() || target.updated - samples.back().t > 100)
-                samples.push_back({target.updated, target.pos, target.vel_x, target.vel_z, target.angle});
-            while (samples.size() > 64 || (samples.size() > 2 && target.updated - samples[1].t > 2000)) samples.pop_front();
+            if (samples.empty() || t > samples.back().t + 0.5)
+                samples.push_back({t, target.pos, target.vel_x, target.vel_z, target.angle});
+            while (samples.size() > 64 || (samples.size() > 2 && t - samples[1].t > 2000.0)) samples.pop_front();
         }
     };
     adapter.capture_events = []() {

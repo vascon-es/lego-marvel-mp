@@ -1,5 +1,7 @@
 #include "runtime/multiplayer.h"
 
+#include <chrono>
+
 #include "runtime/input_bridge.h"
 #include "runtime/mp_net.h"
 #include <map>
@@ -89,6 +91,8 @@ void Tick() {
         local.right_y = local_input.right_y;
     }
     local.rtt_ms = runtime::mp_net::RttMs();
+    local.time_ms = static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
     runtime::mp_net::SetLocalState(EncodeState(local));
 
     if (g_adapter.capture_events) {

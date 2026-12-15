@@ -68,14 +68,14 @@ std::string EncodeState(const PlayerState& state) {
     const std::string character = Clean(state.character, 48);
     const std::string level = Clean(state.level, 96);
     char packet[512] = {};
-    std::snprintf(packet, sizeof(packet), "%s|%s|%.3f|%.3f|%.3f|%d|%.3f|%.3f|%.3f|%.3f|%x|%d|%d|%s|%u|%u|%d|%d|%d|%d",
+    std::snprintf(packet, sizeof(packet), "%s|%s|%.3f|%.3f|%.3f|%d|%.3f|%.3f|%.3f|%.3f|%x|%d|%d|%s|%u|%u|%d|%d|%d|%d|%x",
                   area.c_str(), character.c_str(), state.x, state.y, state.z,
                   std::clamp(state.movement_mode, 0, 15), state.move_x, state.move_z,
                   state.facing_x, state.facing_z, state.buttons, state.in_world ? 1 : 0,
                   std::clamp(state.rtt_ms, 0, 2000), level.c_str(),
                   static_cast<unsigned>(state.left_trigger), static_cast<unsigned>(state.right_trigger),
                   static_cast<int>(state.left_x), static_cast<int>(state.left_y),
-                  static_cast<int>(state.right_x), static_cast<int>(state.right_y));
+                  static_cast<int>(state.right_x), static_cast<int>(state.right_y), static_cast<unsigned>(state.time_ms));
     return packet;
 }
 
@@ -106,6 +106,10 @@ bool DecodeState(const std::string& packet, PlayerState* out) {
         !ParseAxis(fields[18], &next.right_x) || !ParseAxis(fields[19], &next.right_y)) return false;
     next.left_trigger = static_cast<std::uint8_t>(left_trigger);
     next.right_trigger = static_cast<std::uint8_t>(right_trigger);
+    if (fields.size() >= 21) { // field 20: sender clock (newer versions; older ones ignore it)
+        std::uint32_t time_ms = 0;
+        if (ParseButtons(fields[20], &time_ms)) next.time_ms = time_ms;
+    }
     *out = std::move(next);
     return true;
 }

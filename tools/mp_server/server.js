@@ -3,6 +3,9 @@
 // It only forwards messages: each game sends its player's state and receives the others' in the same room.
 //   client -> server: j|room|name|version|password   s|state   k (keep alive)   t|time (ping)   q (leaving)
 //                     L|1 or L|0 (owner: lock/unlock)   x|id (owner: kick)
+//                     S|index|count|path|base64 (owner: their save file, in pieces; kept while they own the room)
+//   HTTP GET /save?room=CODE (header x-room-pass if the room has one): "path\nbase64" of the owner's save, or 404.
+//   The launcher of whoever joins downloads it before the game loads, so everyone plays on the host's save.
 //   server -> client: w|id   p|id|name   l|id   s|id|state   o|id (owner)   L|0/1 (locked)   e|code|text
 // Rooms: nobody lists rooms; whoever knows the code (and the password, if the creator set one) gets in. The first
 // one in is the owner; if they leave, the oldest becomes owner. Kicked players cannot rejoin (by IP) while it exists.
@@ -71,6 +74,7 @@ function refuse(client, code, text, counts) {
 }
 
 function setOwner(room, id) {
+  if (room.owner !== id) room.save = null; // the new owner uploads theirs
   room.owner = id;
   for (const c of room.clients.values()) send(c, 'o|' + id);
 }
@@ -111,7 +115,7 @@ function join(client, text) {
   const secret = clean(pass, 64);
   let room = rooms.get(key);
   if (!room) { // whoever creates the room picks the password (empty = none)
-    room = { next: 1, clients: new Map(), owner: 0, locked: false, pass: secret ? hashPass(secret) : null, banned: new Set() };
+    room = { next: 1, clients: new Map(), owner: 0, locked: false, pass: secret ? hashPass(secret) : null, banned: new Set(), save: null };
     rooms.set(key, room);
   } else {
     if (room.banned.has(client.ip)) { refuse(client, 'expulso', 'voce foi expulso desta sala', true); return; }
@@ -157,6 +161,24 @@ function onMessage(client, text) {
   } else if (kind === 'L' && room.owner === client.id) {
     room.locked = text[2] === '1';
     for (const c of room.clients.values()) send(c, 'L|' + (room.locked ? 1 : 0));
+  } else if (kind === 'S' && room.owner === client.id) {
+    // S|index|count|path|base64: the owner's save, in pieces (one WebSocket message is at most 64 KB)
+    const parts = text.split('|');
+    if (parts.length !== 5) return;
+    const index = Number(parts[1]), count = Number(parts[2]), path = parts[3], data = parts[4];
+    if (!Number.isInteger(index) || !Number.isInteger(count) || count < 1 || count > 40 || index < 0 || index >= count) return;
+    if (!/^slot[0-9]{1,2}[\\/][A-Za-z0-9_.]{1,80}$/.test(path) || !/^[A-Za-z0-9+/=]*$/.test(data)) return;
+    if (index === 0) client.upload = { path, count, pieces: [] };
+    const up = client.upload;
+    if (!up || up.path !== path || up.count !== count || up.pieces.length !== index) { client.upload = null; return; }
+    up.pieces.push(data);
+    if (up.pieces.length === count) {
+      const base64 = up.pieces.join('');
+      client.upload = null;
+      if (base64.length > 2 * 1024 * 1024) return;
+      room.save = { path, base64, at: Date.now() };
+      console.log(new Date().toISOString(), 'save do dono recebido', Math.round(base64.length * 3 / 4 / 1024), 'KB');
+    }
   } else if (kind === 'x' && room.owner === client.id) {
     const target = room.clients.get(Number(text.slice(2)));
     if (!target || target === client) return;
@@ -204,6 +226,25 @@ function clientIp(req) {
 }
 
 const server = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://x');
+  if (url.pathname === '/save') { // the host's save for whoever is joining (launcher)
+    const info = ipInfo(clientIp(req));
+    const answer = (code, body) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(body); };
+    if (info.blockedUntil > Date.now()) return answer(429, 'muitas tentativas');
+    info.joins.push(Date.now());
+    if (recent(info.joins, 60000) > JOINS_PER_MINUTE) return answer(429, 'muitas tentativas');
+    const room = rooms.get(clean(url.searchParams.get('room'), 32).trim().toUpperCase());
+    if (!room) return answer(404, 'sala vazia');
+    const secret = clean(req.headers['x-room-pass'], 64);
+    if (room.pass && !crypto.timingSafeEqual(room.pass, hashPass(secret))) {
+      info.fails.push(Date.now());
+      if (recent(info.fails, 10 * 60000) >= FAILS_TO_BLOCK) info.blockedUntil = Date.now() + 10 * 60000;
+      return answer(403, 'senha errada');
+    }
+    if (room.banned.has(clientIp(req))) return answer(403, 'expulso');
+    if (!room.save) return answer(404, 'o dono ainda nao enviou o save');
+    return answer(200, room.save.path + '\n' + room.save.base64);
+  }
   let players = 0;
   for (const r of rooms.values()) players += r.clients.size;
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });

@@ -157,7 +157,8 @@ while True:
         fx, fz = (vx / speed, vz / speed) if speed >= 0.3 else (0.0, 1.0)
         level = forced_level or center['level'] or '-'
         state = ['lmsh', character, f'{x:.4f}', f'{y:.4f}', f'{z:.4f}', 1, f'{vx:.3f}', f'{vz:.3f}',
-                 f'{fx:.3f}', f'{fz:.3f}', 0, 1, 0, level, 0, 0, 0, 0, 0, 0]
+                 f'{fx:.3f}', f'{fz:.3f}', 0, 1, 0, level, 0, 0, 0, 0, 0, 0,
+                 format(int(time.monotonic() * 1000) & 0xffffffff, 'x')]  # sender clock (smooth replay)
         ws.send('s|' + '|'.join(str(v) for v in state))
     except Exception as error:
         print(name, 'reconnecting:', error, flush=True)

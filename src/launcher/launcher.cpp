@@ -4,7 +4,11 @@
 #include <Shellapi.h>
 
 #include <CommCtrl.h>
+#include <winhttp.h>
 
+#include "../runtime/save_files.h"
+
+#include <algorithm>
 #include <cstdint>
 #include <cwctype>
 #include <memory>
@@ -12,6 +16,7 @@
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "winhttp.lib")
 
 namespace {
 constexpr wchar_t kGameExe[] = L"LEGOMARVEL.exe";
@@ -284,7 +289,150 @@ void Layout(Page page) {
     InvalidateRect(g_main, nullptr, TRUE);
 }
 
-struct Launch { std::wstring dll; };
+// ---------------------------------------------------------------------------------------------------------------
+// Host's save: the room owner's game uploads its newest save to the server; whoever joins downloads it here and,
+// as soon as the game process starts (after Steam synced its cloud files, before the game reads them), it replaces
+// their save. Their own saves are copied to saves\own first and put back the moment the game closes (a second copy
+// of this launcher waits for that, even if this window was closed). saves\backup-<date> keeps an extra copy.
+std::wstring SavesDir() { return g_dir + L"saves"; }
+std::wstring OwnDir() { return SavesDir() + L"\\own"; }
+std::wstring MarkerPath() { return OwnDir() + L"\\swapped.txt"; }
+
+std::string Narrow(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+std::wstring WideFrom(const std::string& text) {
+    if (text.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
+    return out;
+}
+
+// GET <server>/save?room=CODE. The ini's Server is ws:// or wss://; the same host answers plain HTTP(S).
+// Returns the HTTP status (0 = no connection).
+int FetchHostSave(const std::wstring& room, const std::wstring& password, std::wstring* relative, std::string* data) {
+    std::wstring server = ReadIni(L"Server", L"wss://lego-marvel-mp-server.onrender.com");
+    bool secure = true;
+    if (server.rfind(L"wss://", 0) == 0) server = server.substr(6);
+    else if (server.rfind(L"ws://", 0) == 0) { server = server.substr(5); secure = false; }
+    else if (server.rfind(L"https://", 0) == 0) server = server.substr(8);
+    else if (server.rfind(L"http://", 0) == 0) { server = server.substr(7); secure = false; }
+    const std::size_t slash = server.find(L'/');
+    if (slash != std::wstring::npos) server.resize(slash);
+    INTERNET_PORT port = secure ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    const std::size_t colon = server.rfind(L':');
+    if (colon != std::wstring::npos) {
+        port = static_cast<INTERNET_PORT>(_wtoi(server.c_str() + colon + 1));
+        server.resize(colon);
+    }
+    int status = 0;
+    HINTERNET session = WinHttpOpen(L"LegoMarvelMPLauncher/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) session = WinHttpOpen(L"LegoMarvelMPLauncher/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return 0;
+    WinHttpSetTimeouts(session, 10000, 10000, 70000, 70000); // the free server may take up to a minute to wake up
+    HINTERNET connect = WinHttpConnect(session, server.c_str(), port, 0);
+    std::wstring code;
+    for (wchar_t c : room) if (iswalnum(c)) code += c;
+    HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", (L"/save?room=" + code).c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                     WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0)
+                                : nullptr;
+    const std::wstring header = L"x-room-pass: " + password;
+    if (request && WinHttpSendRequest(request, password.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : header.c_str(),
+                                      password.empty() ? 0 : static_cast<DWORD>(-1L), nullptr, 0, 0, 0) &&
+        WinHttpReceiveResponse(request, nullptr)) {
+        DWORD value = 0, size = sizeof(value);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &value,
+                            &size, WINHTTP_NO_HEADER_INDEX);
+        status = static_cast<int>(value);
+        std::string body;
+        DWORD available = 0;
+        while (WinHttpQueryDataAvailable(request, &available) && available && body.size() < 4 * 1024 * 1024) {
+            std::string chunk(available, '\0');
+            DWORD read = 0;
+            if (!WinHttpReadData(request, chunk.data(), available, &read) || !read) break;
+            body.append(chunk.data(), read);
+        }
+        if (status == 200) {
+            const std::size_t newline = body.find('\n');
+            std::wstring path = newline == std::string::npos ? std::wstring{} : WideFrom(body.substr(0, newline));
+            for (auto& c : path) if (c == L'/') c = L'\\';
+            bool safe = path.size() > 6 && path.rfind(L"slot", 0) == 0 && path.find(L"..") == std::wstring::npos &&
+                        std::count(path.begin(), path.end(), L'\\') == 1;
+            if (!safe || !savefiles::Base64Decode(body.substr(newline + 1), data)) status = -1;
+            else *relative = path;
+        }
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connect) WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return status;
+}
+
+// Puts the player's own saves back (after the game closed). Safe to call when nothing was swapped.
+bool RestoreOwnSaves() {
+    std::string marker;
+    if (!savefiles::ReadAll(MarkerPath(), &marker)) return false;
+    const std::wstring saved_games = WideFrom(marker);
+    if (saved_games.empty() || !savefiles::IsDir(saved_games)) return false;
+    savefiles::DeleteSaves(saved_games); // the host's save (and whatever was saved on it while playing)
+    const bool ok = savefiles::CopySaves(OwnDir(), saved_games);
+    if (ok) DeleteFileW(MarkerPath().c_str());
+    return ok;
+}
+
+// Replaces the player's save by the host's. Returns false (and changes nothing) if anything fails.
+bool UseHostSave(const std::wstring& relative, const std::string& data, std::wstring* error) {
+    if (GetFileAttributesW(MarkerPath().c_str()) != INVALID_FILE_ATTRIBUTES) RestoreOwnSaves(); // left over from a crash
+    const std::wstring saved_games = savefiles::SavedGamesDir();
+    if (saved_games.empty()) {
+        *error = L"Steam save folder not found";
+        return false;
+    }
+    CreateDirectoryW(saved_games.c_str(), nullptr);
+    CreateDirectoryW(SavesDir().c_str(), nullptr);
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    wchar_t stamp[64];
+    swprintf_s(stamp, L"\\backup-%04u%02u%02u-%02u%02u%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    savefiles::CopySaves(saved_games, SavesDir() + stamp); // extra copy, never deleted by the mod
+    savefiles::DeleteSaves(OwnDir());
+    if (!savefiles::CopySaves(saved_games, OwnDir()) ||
+        !savefiles::WriteAll(MarkerPath(), Narrow(saved_games))) {
+        *error = L"could not back up your save";
+        return false;
+    }
+    // The host's file goes to the host's slot and also to the slot this PC played last, so "continue" opens it.
+    savefiles::SaveFile mine;
+    const bool had_own = savefiles::Newest(saved_games, &mine);
+    bool ok = savefiles::WriteAll(saved_games + L"\\" + relative, data);
+    if (ok && had_own && mine.relative != relative) ok = savefiles::WriteAll(saved_games + L"\\" + mine.relative, data);
+    if (!ok) {
+        RestoreOwnSaves();
+        *error = L"could not write the host's save";
+        return false;
+    }
+    return true;
+}
+
+// Second copy of the launcher, with no window: waits for the game to close and puts the player's saves back.
+void StartRestoreWatcher(DWORD pid) {
+    std::wstring command = L"\"" + CurrentModulePath() + L"\" --restore-save " + std::to_wstring(pid);
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, g_dir.c_str(), &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+struct Launch { std::wstring dll, room, password; };
 struct WindowSearch { DWORD pid; bool found; };
 BOOL CALLBACK FindWindowOf(HWND window, LPARAM param) {
     auto* search = reinterpret_cast<WindowSearch*>(param);
@@ -305,6 +453,22 @@ DWORD WINAPI LaunchThread(void* param) {
     std::unique_ptr<Launch> launch(static_cast<Launch*>(param));
     auto status = [](const wchar_t* text) { SendMessageW(GetDlgItem(g_main, kLabelStatus), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text)); };
     DWORD pid = FindGameProcess();
+    // Joining someone's room: download the host's save first (nothing if we are the first one in the room).
+    static std::wstring save_note;
+    save_note.clear();
+    std::wstring host_relative;
+    std::string host_save;
+    const bool want_host_save = ReadIni(L"UseHostSave", L"1") != L"0";
+    if (want_host_save && !pid) {
+        status(L"Looking for the host's save...");
+        const int code = FetchHostSave(launch->room, launch->password, &host_relative, &host_save);
+        if (code != 200) {
+            host_save.clear();
+            save_note = code == 404 ? L"No host save in this room yet: playing on your own save." : L"Could not get the host's save: playing on your own save.";
+        }
+    } else if (want_host_save && pid) {
+        save_note = L"The game was already open: close it and click again to play on the host's save.";
+    }
     if (!pid) {
         status(L"Starting the game through Steam...");
         const HINSTANCE opened = ShellExecuteW(nullptr, L"open", kSteamUri, nullptr, nullptr, SW_SHOWNORMAL);
@@ -318,6 +482,16 @@ DWORD WINAPI LaunchThread(void* param) {
     if (!pid) {
         PostMessageW(g_main, kDoneMessage, 4, 0);
         return 0;
+    }
+    if (!host_save.empty()) {
+        // Steam already synced its cloud files (the process exists); the game reads saves only at the title screen.
+        std::wstring error;
+        if (UseHostSave(host_relative, host_save, &error)) {
+            StartRestoreWatcher(pid);
+            save_note = L"Playing on the host's save. Your own save comes back when you close the game.";
+        } else {
+            save_note = L"Could not use the host's save (" + error + L"): playing on your own save.";
+        }
     }
     status(L"Waiting for the game to load...");
     // The process shows up before Windows finishes loading the game: retry until injection works.
@@ -338,7 +512,7 @@ DWORD WINAPI LaunchThread(void* param) {
         PostMessageW(g_main, kDoneMessage, 5, reinterpret_cast<LPARAM>(last_error.c_str()));
         return 0;
     }
-    PostMessageW(g_main, kDoneMessage, 0, 0);
+    PostMessageW(g_main, kDoneMessage, 0, reinterpret_cast<LPARAM>(save_note.c_str()));
     return 0;
 }
 
@@ -353,7 +527,7 @@ void Play(const std::wstring& room, const std::wstring& password) {
     SetText(kLabelSub, L"Room " + room + (password.empty() ? L"" : L" (with password)") + L"  -  nick " + nick);
     SetText(kLabelStatus, L"Getting ready...");
     EnableWindow(GetDlgItem(g_main, kPlay), FALSE);
-    HANDLE thread = CreateThread(nullptr, 0, LaunchThread, new Launch{g_dll}, 0, nullptr);
+    HANDLE thread = CreateThread(nullptr, 0, LaunchThread, new Launch{g_dll, room, password}, 0, nullptr);
     if (thread) CloseHandle(thread);
 }
 
@@ -495,8 +669,10 @@ LRESULT CALLBACK MainProc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
     case kDoneMessage:
         if (wparam == 0) {
             SetText(kLabelStatus, L"Done! Multiplayer is on. Press F1 in game.");
-            SetText(kLabelHint, L"This window closes by itself. If the game was already in another room, it switches automatically.");
-            SetTimer(window, 1, 6000, nullptr);
+            const wchar_t* note = reinterpret_cast<const wchar_t*>(lparam);
+            SetText(kLabelHint, note && *note ? std::wstring(note)
+                                              : std::wstring(L"This window closes by itself. If the game was already in another room, it switches automatically."));
+            SetTimer(window, 1, note && *note ? 10000 : 6000, nullptr);
         } else {
             const wchar_t* text = wparam == 3   ? L"Could not start the game through Steam. Open the game and click again."
                                   : wparam == 4 ? L"The game did not start within 2 minutes. Open it through Steam and click again."
@@ -529,6 +705,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
         return 1;
     }
     g_dir = DirectoryOf(exe_path);
+    g_ini = g_dir + L"marvel_mp.ini";
+    // --restore-save <pid>: no window; wait for the game to close and put the player's own saves back.
+    if (command_line && wcsstr(command_line, L"--restore-save")) {
+        const DWORD pid = static_cast<DWORD>(_wtoi(wcsstr(command_line, L"--restore-save") + 14));
+        if (HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+            WaitForSingleObject(game, INFINITE);
+            CloseHandle(game);
+        }
+        for (int i = 0; i < 20 && !RestoreOwnSaves() && GetFileAttributesW(MarkerPath().c_str()) != INVALID_FILE_ATTRIBUTES; ++i)
+            Sleep(500); // the file may still be open for a moment
+        return 0;
+    }
+    // A swap left over (PC turned off with the game open): put the player's saves back now.
+    if (GetFileAttributesW(MarkerPath().c_str()) != INVALID_FILE_ATTRIBUTES && !FindGameProcess()) RestoreOwnSaves();
     g_dll = g_dir + kPluginName;
     g_ini = g_dir + L"marvel_mp.ini";
     const DWORD attributes = GetFileAttributesW(g_dll.c_str());

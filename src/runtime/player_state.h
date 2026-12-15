@@ -20,6 +20,9 @@ struct PlayerState {
     std::string level;
     std::uint8_t left_trigger = 0, right_trigger = 0;
     std::int16_t left_x = 0, left_y = 0, right_x = 0, right_y = 0;
+    // Sender's clock (ms) when this state was captured; 0 = old version without it. Lets the receiver replay
+    // the movement with the sender's real timing instead of the uneven arrival times.
+    std::uint32_t time_ms = 0;
 };
 
 // '|'-delimited protocol (version 3), including the raw XInput values
