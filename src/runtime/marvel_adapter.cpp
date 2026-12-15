@@ -452,7 +452,9 @@ struct Ghost {
     ULONGLONG off_since = 0;
     ULONGLONG last_drive = 0;  // mode 4: last frame the position was slid
     Vec3 wrote{};              // mode 4: position written last frame (to measure what the game changes)
-    bool has_wrote = false;   // since when the ghost is too far from the friend's spot (0 = close enough)
+    bool has_wrote = false;
+    Vec3 still{};              // mode 5: where it was when it last made progress
+    ULONGLONG still_since = 0;   // since when the ghost is too far from the friend's spot (0 = close enough)
     ULONGLONG retry_at = 0;    // stand-in in use: when to retry the right character
     ULONGLONG refresh_at = 0;  // created right after requesting the load: the model had not arrived yet
     int refreshes = 0;
@@ -484,8 +486,9 @@ ULONGLONG g_motion_logged = 0;
 
 constexpr std::size_t kMaxGhosts = 15;
 // Animation tests (commands "ghostmode" and "poke"): 0 = teleport only, 1 = teleport + velocity,
-// 2 = velocity, teleport only when far, 3 = moved like the AI, 4 = position slid every frame (default).
-int g_ghost_mode = 4;
+// 2 = velocity, teleport only when far, 3 = moved like the AI, 4 = position slid every frame,
+// 5 = steered like a controller, LEGO Dimensions MP style (default).
+int g_ghost_mode = 5;
 bool g_sync_actions = true; // replay the friend's actions on the ghost (command "actions 0" turns it off)
 std::vector<std::pair<unsigned, float>> g_pokes; // written on every ghost every frame
 constexpr float kHiddenDepth = -10000.0f;
@@ -793,7 +796,7 @@ void UpdateGhosts() {
             }
         }
         Ghost& ghost = found->second;
-        if (g_ghost_mode >= 1) {
+        if (g_ghost_mode >= 1 && g_ghost_mode <= 4) {
             WriteFloat(ghost.object + kWantedVelocity, target.vel_x);
             WriteFloat(ghost.object + kWantedVelocity + 8, target.vel_z);
             WriteFloat(ghost.object + kVelocity, target.vel_x);
@@ -821,6 +824,77 @@ void UpdateGhosts() {
                     ++g_failures;
                 }
             }
+        }
+        if (g_ghost_mode == 5) {
+            // Same as the LEGO Dimensions MP: the ghost is never moved by writing its position. Every frame it gets
+            // the friend's direction and speed through the character's move input (the game walks it, with its own
+            // animation and collisions), bent a little towards where the friend is now. Teleport only when > 4 m
+            // away, > 4 m above/below, or stuck for 1 s. Distances below are in metres (velocity units).
+            Vec3 here{};
+            if (!ReadVec(ghost.object + g_options.position_offset, &here)) { g_ghosts.erase(found); continue; }
+            const float age = static_cast<float>(now - target.updated) / 1000.0f;
+            const float lead = std::clamp(age + 0.05f, 0.0f, 0.5f); // where the friend is NOW (packet age + latency)
+            const float rvx = target.vel_x, rvz = target.vel_z, rspeed = std::sqrt(rvx * rvx + rvz * rvz);
+            const float ex = (target.pos.x - here.x) * kVelocityPerUnit + rvx * lead;
+            const float ez = (target.pos.z - here.z) * kVelocityPerUnit + rvz * lead;
+            const float ey = (target.pos.y - here.y) * kVelocityPerUnit;
+            const float dist = std::sqrt(ex * ex + ez * ez);
+            if (ghost.last_teleport == 0 || dist > 4.0f || std::fabs(ey) > 4.0f) {
+                if (ghost.last_teleport == 0) ++g_motion.tp_first;
+                else if (std::fabs(ey) > 4.0f) ++g_motion.tp_height;
+                else ++g_motion.tp_far;
+                if (now - ghost.last_teleport > 300 && CallTeleport(ghost.object, target.pos, target.angle, kTeleportFlags)) {
+                    ghost.last_teleport = now;
+                    ghost.still = target.pos;
+                    ghost.still_since = now;
+                    ++g_teleports;
+                }
+                continue;
+            }
+            g_motion.frames++;
+            g_motion.gap += dist;
+            g_motion.gap_max = std::max(g_motion.gap_max, dist);
+            float vx = 0.0f, vz = 0.0f;
+            const bool fresh = age < 3.0f;
+            if (fresh && rspeed > 0.5f) {
+                // Friend moving: his direction, bent towards the spot, faster when behind and slower when ahead.
+                const float k = 0.8f * std::min(dist, 1.5f);
+                float dx = rvx / rspeed + (dist > 0.001f ? ex / dist * k : 0.0f);
+                float dz = rvz / rspeed + (dist > 0.001f ? ez / dist * k : 0.0f);
+                const float n = std::sqrt(dx * dx + dz * dz);
+                if (n > 0.001f) { dx /= n; dz /= n; }
+                const float along = ex * dx + ez * dz;
+                const float speed = std::clamp(rspeed + 3.0f * along, rspeed * 0.5f, rspeed * 1.6f);
+                vx = dx * speed;
+                vz = dz * speed;
+            } else if (dist > 0.12f) {
+                // Friend stopped and the ghost off the spot: walk there, slowing down when close.
+                const float speed = std::clamp(dist * 4.0f, 0.3f, kMaxDriveSpeed);
+                vx = ex / dist * speed;
+                vz = ez / dist * speed;
+            }
+            if (!CallDriveLikeAi(ghost.object, vx, vz)) ++g_failures;
+            if (vx == 0.0f && vz == 0.0f) {
+                // Standing still: face where the friend faces.
+                std::uint32_t angle_word = 0;
+                if (ReadU32(ghost.object + kAngleOffset, &angle_word))
+                    WriteU32(ghost.object + kAngleOffset, (angle_word & 0xFFFF0000u) | (static_cast<std::uint32_t>(target.angle) & 0xFFFFu));
+            }
+            // Stuck (another character, a wall): trying to walk for 1 s without leaving the place -> jump to the spot.
+            const float moved = std::hypot(here.x - ghost.still.x, here.z - ghost.still.z) * kVelocityPerUnit;
+            if (moved > 0.05f || (vx == 0.0f && vz == 0.0f) || dist < 0.6f) {
+                ghost.still = here;
+                ghost.still_since = now;
+            } else if (now - ghost.still_since > 1000) {
+                if (CallTeleport(ghost.object, target.pos, target.angle, kTeleportFlags)) {
+                    ghost.last_teleport = now;
+                    ++g_teleports;
+                    ++g_motion.tp_far;
+                }
+                ghost.still = target.pos;
+                ghost.still_since = now;
+            }
+            continue;
         }
         if (g_ghost_mode == 4) {
             // Smooth follow (like the LEGO Dimensions MP): every frame the ghost's position slides towards the
