@@ -450,7 +450,9 @@ struct Ghost {
     ULONGLONG action_until = 0; // during an action the ghost is not teleported (teleporting cancels the action)
     ULONGLONG last_teleport = 0;
     ULONGLONG off_since = 0;
-    ULONGLONG last_drive = 0;  // mode 4: last frame the position was slid   // since when the ghost is too far from the friend's spot (0 = close enough)
+    ULONGLONG last_drive = 0;  // mode 4: last frame the position was slid
+    Vec3 wrote{};              // mode 4: position written last frame (to measure what the game changes)
+    bool has_wrote = false;   // since when the ghost is too far from the friend's spot (0 = close enough)
     ULONGLONG retry_at = 0;    // stand-in in use: when to retry the right character
     ULONGLONG refresh_at = 0;  // created right after requesting the load: the model had not arrived yet
     int refreshes = 0;
@@ -473,6 +475,12 @@ std::uintptr_t g_world = 0;
 std::string g_level;
 ULONGLONG g_next_create = 0;
 unsigned g_created = 0, g_teleports = 0, g_failures = 0, g_actions = 0;
+// Ghost motion diagnostics (mode 4), logged and reset every 5 s.
+struct MotionStats {
+    unsigned frames = 0, tp_first = 0, tp_far = 0, tp_height = 0;
+    float game_moved = 0, game_moved_max = 0, game_moved_y_max = 0, gap = 0, gap_max = 0;
+} g_motion;
+ULONGLONG g_motion_logged = 0;
 
 constexpr std::size_t kMaxGhosts = 15;
 // Animation tests (commands "ghostmode" and "poke"): 0 = teleport only, 1 = teleport + velocity,
@@ -602,6 +610,24 @@ bool CheckLocalInWorld(std::uintptr_t p1) {
 }
 
 void UpdateGhosts() {
+    {
+        const ULONGLONG t = GetTickCount64();
+        if (t - g_motion_logged >= 5000) {
+            if (g_motion_logged && g_log && (g_motion.frames || g_motion.tp_far || g_motion.tp_height)) {
+                char line[300];
+                const float n = g_motion.frames ? static_cast<float>(g_motion.frames) : 1.0f;
+                std::snprintf(line, sizeof line,
+                              "Movimento 5s: quadros %u; jogo moveu o fantasma media %.3f m max %.2f m (altura max %.2f m); "
+                              "distancia do alvo media %.2f m max %.2f m; teleportes primeiro %u longe %u altura %u",
+                              g_motion.frames, g_motion.game_moved / n, g_motion.game_moved_max, g_motion.game_moved_y_max,
+                              g_motion.gap / n, g_motion.gap_max, g_motion.tp_first, g_motion.tp_far, g_motion.tp_height);
+                g_log(line);
+            }
+            g_motion = {};
+            g_motion_logged = t;
+        }
+    }
+
     const std::uintptr_t p1 = Player(0);
     g_local_player = p1;
     if (!g_state_hooked && !InstallStateHook() && g_log) {
@@ -804,14 +830,31 @@ void UpdateGhosts() {
             const ULONGLONG last = ghost.last_drive ? ghost.last_drive : now;
             const float dt = std::clamp(static_cast<float>(now - last) / 1000.0f, 0.0f, 0.1f);
             ghost.last_drive = now;
+            if (ghost.has_wrote) {
+                // How far the game moved the ghost since our write (expected: velocity * dt / 22).
+                const float mx = here.x - ghost.wrote.x, my = here.y - ghost.wrote.y, mz = here.z - ghost.wrote.z;
+                const float moved = std::sqrt(mx * mx + mz * mz) * kVelocityPerUnit; // in ~metres
+                g_motion.frames++;
+                g_motion.game_moved += moved;
+                g_motion.game_moved_max = std::max(g_motion.game_moved_max, moved);
+                g_motion.game_moved_y_max = std::max(g_motion.game_moved_y_max, std::fabs(my) * kVelocityPerUnit);
+                const float gap = std::sqrt(gx * gx + gz * gz) * kVelocityPerUnit;
+                g_motion.gap += gap;
+                g_motion.gap_max = std::max(g_motion.gap_max, gap);
+            }
+            ghost.has_wrote = false;
             if (ghost.last_teleport == 0 || gx * gx + gz * gz > kSnapDistance * kSnapDistance || std::fabs(gy) > kSnapDistance) {
+                if (ghost.last_teleport == 0) ++g_motion.tp_first;
+                else if (std::fabs(gy) > kSnapDistance) ++g_motion.tp_height;
+                else ++g_motion.tp_far;
                 if (CallTeleport(ghost.object, target.pos, target.angle, kTeleportFlags)) {
                     ghost.last_teleport = now;
                     ++g_teleports;
                 }
             } else {
                 const float k = std::min(1.0f, dt * 8.0f); // ~0.12 s to close a gap
-                WriteVec(ghost.object + g_options.position_offset, {here.x + gx * k, here.y + gy * k, here.z + gz * k});
+                ghost.wrote = {here.x + gx * k, here.y + gy * k, here.z + gz * k};
+                ghost.has_wrote = WriteVec(ghost.object + g_options.position_offset, ghost.wrote);
             }
             WriteFloat(ghost.object + kWantedVelocity, target.vel_x);
             WriteFloat(ghost.object + kWantedVelocity + 8, target.vel_z);
