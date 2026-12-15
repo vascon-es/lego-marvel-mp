@@ -1,7 +1,7 @@
 # Fake friend to test the ghosts without a second PC (Python 3, standard library only; same as bot.mjs).
 # Joins the room, reads the position of the first real player and walks in circles around them.
 #   python tools/mp_server/bot.py [character]
-# Variables: MP_SERVER (default: the public Render server), MP_ROOM (default MARVEL), MP_RADIUS (default 3),
+# Variables: MP_SERVER (default: the public Render server), MP_ROOM (default MARVEL), MP_RADIUS (default 0.06 position units, ~1.3 m),
 # MP_NAME (default Bot1), MP_LEVEL (default: the real player's level).
 import base64, math, os, socket, ssl, struct, sys, threading, time
 from urllib.parse import urlparse
@@ -10,7 +10,9 @@ server = os.environ.get('MP_SERVER', 'wss://lego-marvel-mp-server.onrender.com')
 room = os.environ.get('MP_ROOM', 'MARVEL')
 name = os.environ.get('MP_NAME', 'Bot1')
 character = sys.argv[1] if len(sys.argv) > 1 else '-'
-radius = float(os.environ.get('MP_RADIUS', '3'))
+# Position units are ~22x velocity units (about metres): radius 0.06 = ~1.3 m around the player.
+VEL_PER_UNIT = 22.0
+radius = float(os.environ.get('MP_RADIUS', '0.06'))
 forced_level = os.environ.get('MP_LEVEL', '')
 
 
@@ -132,17 +134,17 @@ while True:
             follow = dict(x=center['x'], y=center['y'], z=center['z'])
         dx, dy, dz = center['x'] - follow['x'], center['y'] - follow['y'], center['z'] - follow['z']
         dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-        if dist > 40:
+        if dist > 2:
             follow = dict(x=center['x'], y=center['y'], z=center['z'])
         elif dist > 0:
-            step = min(1.0, 7 * 0.05 / dist)
+            step = min(1.0, (7 / VEL_PER_UNIT) * 0.05 / dist)  # chases at ~7 m/s
             follow['x'] += dx * step; follow['y'] += dy * step; follow['z'] += dz * step
         angle = (time.time() - started) / 2
         x = follow['x'] + math.cos(angle) * radius
         z = follow['z'] + math.sin(angle) * radius
         level = forced_level or center['level'] or '-'
         state = ['lmsh', character, f'{x:.3f}', f'{follow["y"]:.3f}', f'{z:.3f}', 1,
-                 f'{-math.sin(angle) * radius / 2:.3f}', f'{math.cos(angle) * radius / 2:.3f}',
+                 f'{-math.sin(angle) * radius / 2 * VEL_PER_UNIT:.3f}', f'{math.cos(angle) * radius / 2 * VEL_PER_UNIT:.3f}',
                  f'{-math.sin(angle):.3f}', f'{math.cos(angle):.3f}', 0, 1, 0, level, 0, 0, 0, 0, 0, 0]
         ws.send('s|' + '|'.join(str(v) for v in state))
     except Exception as error:

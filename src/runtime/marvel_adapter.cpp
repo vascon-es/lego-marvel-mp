@@ -478,6 +478,15 @@ int g_ghost_mode = 3;
 bool g_sync_actions = true; // replay the friend's actions on the ghost (command "actions 0" turns it off)
 std::vector<std::pair<unsigned, float>> g_pokes; // written on every ghost every frame
 constexpr float kHiddenDepth = -10000.0f;
+// Scale: one position unit (+0x50) is about 22 velocity units (+0x320, roughly metres): measured with a running Hulk
+// (3.8 velocity vs 0.17 position per second) and a test character created 0.3 units away (~4 minifigs).
+constexpr float kVelocityPerUnit = 22.0f;
+constexpr float kFarDistance = 0.08f;  // ~2 m off: teleport to the friend's spot
+constexpr float kMoveDistance = 0.01f; // ~0.2 m: the friend moved
+constexpr float kStepHeight = 0.03f;   // ~0.7 m: higher than a step (jump/flight)
+constexpr float kFallDepth = 0.1f;     // ~2 m below: fell through the floor
+constexpr float kTagHeight = 0.1f;     // nametag above a minifig's head
+constexpr float kTagHeightBig = 0.16f; // above a big figure (Hulk)
 const char* const kFallbackCharacters[] = {"Hulk", "SpiderMan", "Shield_Drone"};
 
 constexpr std::uintptr_t kVaActiveCharacters = 0x1999970; // list of the active characters in the level
@@ -783,21 +792,22 @@ void UpdateGhosts() {
             Vec3 here{};
             float vx = target.vel_x, vz = target.vel_z;
             if (ReadVec(ghost.object + g_options.position_offset, &here)) {
-                vx += (target.pos.x - here.x) * 2.0f;
-                vz += (target.pos.z - here.z) * 2.0f;
+                // Position units are ~22x bigger than velocity units: close the gap in about half a second.
+                vx += (target.pos.x - here.x) * 2.0f * kVelocityPerUnit;
+                vz += (target.pos.z - here.z) * 2.0f * kVelocityPerUnit;
             }
             if (!CallDriveLikeAi(ghost.object, vx, vz)) ++g_failures;
         }
         Vec3 current{};
         const bool is_far = !ReadVec(ghost.object + g_options.position_offset, &current) ||
                          (current.x - target.pos.x) * (current.x - target.pos.x) +
-                                 (current.z - target.pos.z) * (current.z - target.pos.z) > 1.5f * 1.5f ||
+                                 (current.z - target.pos.z) * (current.z - target.pos.z) > kFarDistance * kFarDistance ||
                             // In the air (jump/flight) or fallen below the ground: height follows by teleport.
-                            target.pos.y - current.y > 0.6f || current.y - target.pos.y > 2.0f;
+                            target.pos.y - current.y > kStepHeight || current.y - target.pos.y > kFallDepth;
         const float dx = ghost.last_sent.x - target.pos.x, dy = ghost.last_sent.y - target.pos.y,
                     dz = ghost.last_sent.z - target.pos.z;
         const int turn = std::abs(((target.angle - ghost.last_angle + 0x8000) & 0xffff) - 0x8000);
-        bool moved = dx * dx + dy * dy + dz * dz > 0.15f * 0.15f || ghost.last_teleport == 0 ||
+        bool moved = dx * dx + dy * dy + dz * dz > kMoveDistance * kMoveDistance || ghost.last_teleport == 0 ||
                            ghost.last_angle < 0 || turn > 0x400;
         if (g_ghost_mode >= 2 && ghost.last_teleport != 0 && !is_far) moved = false;
         // Teleporting (0xABDDE0/0xA8CC70) returns the character to the default state: do not interrupt actions.
@@ -806,7 +816,7 @@ void UpdateGhosts() {
             // Small height difference (ramp, step): keep the local ground height, otherwise the ghost
             // appears in the air and keeps switching between falling and standing.
             Vec3 destination = target.pos;
-            if (ghost.last_teleport != 0 && std::fabs(target.pos.y - current.y) < 0.6f) destination.y = current.y;
+            if (ghost.last_teleport != 0 && std::fabs(target.pos.y - current.y) < kStepHeight) destination.y = current.y;
             if (CallTeleport(ghost.object, destination, target.angle, kTeleportFlags)) {
                 ghost.last_sent = target.pos;
                 ghost.last_angle = target.angle;
@@ -1472,7 +1482,7 @@ void UpdateOverlay() {
         overlay::Tag tag;
         tag.name = it != g_targets.end() ? it->second.name : std::string();
         tag.x = pos.x;
-        tag.y = pos.y + (ghost.shown == "Hulk" || ghost.shown.find("Hulk") != std::string::npos ? 3.4f : 2.5f);
+        tag.y = pos.y + (ghost.shown == "Hulk" || ghost.shown.find("Hulk") != std::string::npos ? kTagHeightBig : kTagHeight);
         tag.z = pos.z;
         tags.push_back(std::move(tag));
     }

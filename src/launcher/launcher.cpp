@@ -522,7 +522,7 @@ HFONT MakeFont(int height, int weight, const wchar_t* face = L"Segoe UI") {
 }
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show) {
     const std::wstring exe_path = CurrentModulePath();
     if (exe_path.empty()) {
         ShowError(L"Could not find the launcher folder.");
@@ -558,6 +558,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     HWND window = CreateWindowExW(0, wc.lpszClassName, kTitle, style, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
                                   (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
     ShowWindow(window, show);
+    // --continue: join the last room right away (same as the "Continue in the last room" button).
+    if (command_line && wcsstr(command_line, L"--continue") && !ReadIni(L"Room", L"").empty())
+        PostMessageW(window, WM_COMMAND, kContinue, 0);
     UpdateWindow(window);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
