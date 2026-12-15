@@ -641,6 +641,16 @@ void __fastcall BodyCopyHook(void* body, void* /*edx*/, float* dest) {
         __try {
             auto* b = static_cast<unsigned char*>(body);
             const float centre = *reinterpret_cast<float*>(b + 0x128);
+            // The bounding box (+0x5C min, +0x68 max, built from the body just before) and the root position at
+            // +0x160 (what the model is drawn at) must move with it, or the model stays where physics left it
+            // (or is culled as off-screen) while only the name tag follows.
+            const float dx = slot.x - dest[0], dy = slot.y - dest[1], dz = slot.z - dest[2];
+            auto* c = reinterpret_cast<float*>(character);
+            c[0x5C / 4] += dx; c[0x60 / 4] += dy; c[0x64 / 4] += dz;
+            c[0x68 / 4] += dx; c[0x6C / 4] += dy; c[0x70 / 4] += dz;
+            c[0x160 / 4] = slot.x;
+            c[0x164 / 4] = slot.y;
+            c[0x168 / 4] = slot.z;
             dest[0] = slot.x;
             dest[1] = slot.y;
             dest[2] = slot.z;

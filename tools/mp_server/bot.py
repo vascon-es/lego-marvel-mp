@@ -122,6 +122,7 @@ connect()
 # Walks the real player's own path DELAY seconds behind (like a friend following): every position it sends is one the
 # player really stood on, with the real ground height, so it never asks the ghost to stand in the air or in a wall.
 delay = float(os.environ.get('MP_DELAY', '1.0'))
+side = float(os.environ.get('MP_SIDE', '0'))
 trail = []  # (time, x, y, z) of the real player
 last_ping = 0
 def at(t):
@@ -147,6 +148,7 @@ while True:
         while len(trail) > 2 and trail[1][0] < now - delay - 1:
             trail.pop(0)
         x, y, z = at(now - delay)
+        x += side  # MP_SIDE: stand a little to the side so two bots never share one spot
         x2, _, z2 = at(now - delay - 0.2)
         vx, vz = (x - x2) / 0.2 * VEL_PER_UNIT, (z - z2) / 0.2 * VEL_PER_UNIT
         speed = math.hypot(vx, vz)
