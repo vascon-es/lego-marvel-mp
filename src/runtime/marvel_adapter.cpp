@@ -482,11 +482,13 @@ constexpr float kHiddenDepth = -10000.0f;
 // Scale: one position unit (+0x50) is about 22 velocity units (+0x320, roughly metres): measured with a running Hulk
 // (3.8 velocity vs 0.17 position per second) and a test character created 0.3 units away (~4 minifigs).
 constexpr float kVelocityPerUnit = 22.0f;
-constexpr float kFarDistance = 0.08f;  // ~2 m off: teleport to the friend's spot
+constexpr float kFarDistance = 0.15f;  // ~3 m off for a while: teleport to the friend's spot
+constexpr float kDeadZone = 0.01f;     // ~0.2 m: close enough, no pull
+constexpr float kMaxDriveSpeed = 4.0f; // velocity units (~running speed)
 constexpr float kMoveDistance = 0.01f; // ~0.2 m: the friend moved
 constexpr float kStepHeight = 0.06f;   // ~1.3 m: higher than a step or ramp (jump/flight)
 constexpr float kSnapDistance = 0.3f;  // ~7 m: so far that it teleports at once
-constexpr ULONGLONG kOffGraceMs = 400; // closer than that: let it walk back for a moment before teleporting
+constexpr ULONGLONG kOffGraceMs = 800; // closer than that: let it walk back for a moment before teleporting
 constexpr float kFallDepth = 0.1f;     // ~2 m below: fell through the floor
 constexpr float kTagHeight = 0.1f;     // nametag above a minifig's head
 constexpr float kTagHeightBig = 0.16f; // above a big figure (Hulk)
@@ -795,9 +797,18 @@ void UpdateGhosts() {
             Vec3 here{};
             float vx = target.vel_x, vz = target.vel_z;
             if (ReadVec(ghost.object + g_options.position_offset, &here)) {
-                // Position units are ~22x bigger than velocity units: close the gap in about half a second.
-                vx += (target.pos.x - here.x) * 2.0f * kVelocityPerUnit;
-                vz += (target.pos.z - here.z) * 2.0f * kVelocityPerUnit;
+                // Position units are ~22x bigger than velocity units: close the gap in about a second, gently.
+                // A strong pull overshoots (the AI accelerates late) and the ghost shakes back and forth.
+                const float gx = target.pos.x - here.x, gz = target.pos.z - here.z;
+                if (gx * gx + gz * gz > kDeadZone * kDeadZone) {
+                    vx += gx * kVelocityPerUnit;
+                    vz += gz * kVelocityPerUnit;
+                }
+                const float speed = std::sqrt(vx * vx + vz * vz);
+                if (speed > kMaxDriveSpeed) {
+                    vx *= kMaxDriveSpeed / speed;
+                    vz *= kMaxDriveSpeed / speed;
+                }
             }
             if (!CallDriveLikeAi(ghost.object, vx, vz)) ++g_failures;
         }
@@ -1475,7 +1486,7 @@ void UpdateOverlay() {
     overlay::GameTick();
     Vec3 p1{};
     const std::uintptr_t player = Player(0);
-    if (player && ReadVec(player + g_options.position_offset, &p1)) overlay::SetProbe(p1.x, p1.y + 1.0f, p1.z);
+    if (player && ReadVec(player + g_options.position_offset, &p1)) overlay::SetProbe(p1.x, p1.y + kTagHeight * 0.5f, p1.z); // chest height (units ~22 m)
     std::vector<overlay::Tag> tags;
     std::lock_guard<std::mutex> lock(g_mutex);
     g_ghost_info.clear();
