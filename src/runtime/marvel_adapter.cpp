@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -1583,10 +1584,34 @@ void UpdateCutsceneSkip() {
         if (g_log) g_log("Cutscene começou (" + Hex(id) + ")" + (g_skip_cutscenes ? "; pulando." : "."));
         return;
     }
-    if (!g_skip_cutscenes || presses >= 4 || now - seen_at < 800 || now - last_press < 900) return;
+    if (!g_skip_cutscenes || presses >= 8 || now - seen_at < 800 || now - last_press < 500) return;
+    // Every cutscene can be skipped: the game checks allowcutskip (manager+0xD0) before the cutscene's own flag.
+    std::uint32_t manager = 0;
+    if (ReadU32(Rebase(kVaCutsceneManager), &manager) && manager) {
+        std::uint32_t word = 0;
+        if (ReadU32(manager + 0xD0, &word) && (word & 0xFF) == 0) WriteU32(manager + 0xD0, (word & 0xFFFFFF00u) | 1u);
+    }
     ++presses;
     last_press = now;
-    runtime::multiplayer::input_bridge::InjectLocalButtons(g_skip_button.load(), 150);
+    // Odd presses: the skip button (Start); even presses: confirm the skip prompt (A, and Enter on the keyboard).
+    if (presses % 2 == 1) {
+        runtime::multiplayer::input_bridge::InjectLocalButtons(g_skip_button.load(), 150);
+    } else {
+        runtime::multiplayer::input_bridge::InjectLocalButtons(0x1000 /* XINPUT_GAMEPAD_A */, 150);
+        DWORD pid = 0;
+        HWND fg = GetForegroundWindow();
+        if (fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId()) {
+            INPUT keys[2] = {};
+            keys[0].type = keys[1].type = INPUT_KEYBOARD;
+            keys[0].ki.wVk = keys[1].ki.wVk = VK_RETURN;
+            keys[0].ki.wScan = keys[1].ki.wScan = static_cast<WORD>(MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC));
+            keys[0].ki.dwFlags = keys[1].ki.dwFlags = KEYEVENTF_SCANCODE;
+            keys[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+            SendInput(1, &keys[0], sizeof(INPUT));
+            std::thread([key = keys[1]]() mutable { Sleep(120); SendInput(1, &key, sizeof(INPUT)); }).detach();
+        }
+    }
+    if (g_log) g_log("Pular cutscene: toque " + std::to_string(presses) + (presses % 2 ? " (Start)" : " (A/Enter)"));
 }
 
 void GameThreadTickImpl() {
