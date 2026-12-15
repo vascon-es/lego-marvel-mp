@@ -693,6 +693,49 @@ bool InstallPuppetHook() {
     return true;
 }
 
+// Crash guards. Some character abilities ask the character for its player (0x93FAE0) and use the answer without
+// checking it; a ghost has no player, so the game read address 0x24C and closed (LEGOMarvel.exe+819589, called from
+// +12D175). Each "add eax, 248h" right after such a call becomes: if eax is 0, take the path the game already has
+// for "no target"; otherwise continue as before.
+struct CrashGuard { std::uintptr_t site; std::uintptr_t skip; }; // site = "add eax,248h" (05 48 02 00 00)
+constexpr CrashGuard kCrashGuards[] = {
+    {0x52D15A, 0x52D192}, // ability state: [ebx] stays 0 -> ends the state (0x52DB09)
+    {0x555223, 0x5552A1}, // same check the function already does just above for another character
+};
+bool g_guards_done = false;
+void InstallCrashGuards() {
+    if (g_guards_done) return;
+    g_guards_done = true;
+    for (const CrashGuard& guard : kCrashGuards) {
+        auto* site = reinterpret_cast<std::uint8_t*>(Rebase(guard.site));
+        static const std::uint8_t expected[5] = {0x05, 0x48, 0x02, 0x00, 0x00};
+        if (std::memcmp(site, expected, 5) != 0) {
+            if (g_log) g_log("Proteção contra crash não aplicada em " + Hex(static_cast<std::uint32_t>(guard.site)) + " (código diferente).");
+            continue;
+        }
+        auto* stub = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (!stub) continue;
+        std::uint8_t* p = stub;
+        *p++ = 0x85; *p++ = 0xC0;                      // test eax, eax
+        *p++ = 0x0F; *p++ = 0x84;                      // jz skip
+        *reinterpret_cast<std::int32_t*>(p) = static_cast<std::int32_t>(Rebase(guard.skip) - reinterpret_cast<std::uintptr_t>(p + 4));
+        p += 4;
+        std::memcpy(p, expected, 5); p += 5;           // add eax, 248h
+        *p++ = 0xE9;                                   // jmp back
+        *reinterpret_cast<std::int32_t*>(p) =
+            static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(site + 5) - reinterpret_cast<std::uintptr_t>(p + 4));
+        FlushInstructionCache(GetCurrentProcess(), stub, 32);
+        DWORD old = 0;
+        if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) continue;
+        site[0] = 0xE9;
+        *reinterpret_cast<std::int32_t*>(site + 1) =
+            static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(stub) - reinterpret_cast<std::uintptr_t>(site + 5));
+        VirtualProtect(site, 5, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, 5);
+    }
+    if (g_log) g_log("Proteções contra crash de habilidades nos fantasmas aplicadas.");
+}
+
 // Position shown for a friend now: the buffered samples kInterpDelayMs ago, interpolated (or, if the buffer
 // ran dry, the last one carried forward by its velocity for at most 250 ms).
 constexpr double kInterpDelayMs = 110.0;
@@ -755,6 +798,7 @@ void UpdateGhosts() {
         if (!warned) g_log("Aviso: não deu para desviar a troca de estado; ações não serão enviadas.");
         warned = true;
     }
+    InstallCrashGuards();
     if (!g_puppet_hooked && !InstallPuppetHook() && g_log) {
         static bool warned = false;
         if (!warned) g_log("Aviso: gancho dos fantasmas não instalado; eles vão andar pela física do jogo.");
