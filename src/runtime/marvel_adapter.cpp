@@ -448,6 +448,7 @@ struct Ghost {
     unsigned last_action_seq = 0;
     ULONGLONG action_until = 0; // during an action the ghost is not teleported (teleporting cancels the action)
     ULONGLONG last_teleport = 0;
+    ULONGLONG off_since = 0;   // since when the ghost is too far from the friend's spot (0 = close enough)
     ULONGLONG retry_at = 0;    // stand-in in use: when to retry the right character
     ULONGLONG refresh_at = 0;  // created right after requesting the load: the model had not arrived yet
     int refreshes = 0;
@@ -483,7 +484,9 @@ constexpr float kHiddenDepth = -10000.0f;
 constexpr float kVelocityPerUnit = 22.0f;
 constexpr float kFarDistance = 0.08f;  // ~2 m off: teleport to the friend's spot
 constexpr float kMoveDistance = 0.01f; // ~0.2 m: the friend moved
-constexpr float kStepHeight = 0.03f;   // ~0.7 m: higher than a step (jump/flight)
+constexpr float kStepHeight = 0.06f;   // ~1.3 m: higher than a step or ramp (jump/flight)
+constexpr float kSnapDistance = 0.3f;  // ~7 m: so far that it teleports at once
+constexpr ULONGLONG kOffGraceMs = 400; // closer than that: let it walk back for a moment before teleporting
 constexpr float kFallDepth = 0.1f;     // ~2 m below: fell through the floor
 constexpr float kTagHeight = 0.1f;     // nametag above a minifig's head
 constexpr float kTagHeightBig = 0.16f; // above a big figure (Hulk)
@@ -809,7 +812,14 @@ void UpdateGhosts() {
         const int turn = std::abs(((target.angle - ghost.last_angle + 0x8000) & 0xffff) - 0x8000);
         bool moved = dx * dx + dy * dy + dz * dz > kMoveDistance * kMoveDistance || ghost.last_teleport == 0 ||
                            ghost.last_angle < 0 || turn > 0x400;
-        if (g_ghost_mode >= 2 && ghost.last_teleport != 0 && !is_far) moved = false;
+        // Only teleport when it stays off for a moment (walking catches up on its own) or is very far away:
+        // teleporting on every small gap made the ghosts jitter.
+        const float gap2 = (current.x - target.pos.x) * (current.x - target.pos.x) +
+                           (current.z - target.pos.z) * (current.z - target.pos.z);
+        if (!is_far) ghost.off_since = 0;
+        else if (!ghost.off_since) ghost.off_since = now;
+        const bool off_long = is_far && (now - ghost.off_since >= kOffGraceMs || gap2 > kSnapDistance * kSnapDistance);
+        if (g_ghost_mode >= 2 && ghost.last_teleport != 0 && !off_long) moved = false;
         // Teleporting (0xABDDE0/0xA8CC70) returns the character to the default state: do not interrupt actions.
         if (now < ghost.action_until && ghost.last_teleport != 0) moved = false;
         if (moved && now - ghost.last_teleport >= g_options.teleport_interval_ms) {
@@ -821,6 +831,7 @@ void UpdateGhosts() {
                 ghost.last_sent = target.pos;
                 ghost.last_angle = target.angle;
                 ghost.last_teleport = now;
+                ghost.off_since = 0;
                 ++g_teleports;
             } else {
                 if (g_log) g_log("Teleporte do fantasma " + ghost.shown + " falhou; recriando.");
