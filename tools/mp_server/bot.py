@@ -1,5 +1,5 @@
 # Fake friend to test the ghosts without a second PC (Python 3, standard library only; same as bot.mjs).
-# Joins the room, reads the position of the first real player and walks in circles around them.
+# Joins the room, reads the position of the first real player and walks their path MP_DELAY seconds behind.
 #   python tools/mp_server/bot.py [character]
 # Variables: MP_SERVER (default: the public Render server), MP_ROOM (default MARVEL), MP_RADIUS (default 0.06 position units, ~1.3 m),
 # MP_NAME (default Bot1), MP_LEVEL (default: the real player's level).
@@ -119,33 +119,43 @@ def connect():
 
 
 connect()
-started = time.time()
-follow = None
+# Walks the real player's own path DELAY seconds behind (like a friend following): every position it sends is one the
+# player really stood on, with the real ground height, so it never asks the ghost to stand in the air or in a wall.
+delay = float(os.environ.get('MP_DELAY', '1.0'))
+trail = []  # (time, x, y, z) of the real player
 last_ping = 0
+def at(t):
+    for (t0, *p0), (t1, *p1) in zip(trail, trail[1:]):
+        if t0 <= t <= t1:
+            f = (t - t0) / (t1 - t0) if t1 > t0 else 0
+            return [a + (b - a) * f for a, b in zip(p0, p1)]
+    return list(trail[0][1:]) if t < trail[0][0] else list(trail[-1][1:])
 while True:
     time.sleep(0.05)
     try:
-        if time.time() - last_ping > 1:  # keepalive, also while nobody is in the room
-            last_ping = time.time()
-            ws.send(f't|{int(time.time() * 1000)}')
+        now = time.time()
+        if now - last_ping > 1:  # keepalive, also while nobody is in the room
+            last_ping = now
+            ws.send(f't|{int(now * 1000)}')
         if not center:
             continue
-        if not follow:
-            follow = dict(x=center['x'], y=center['y'], z=center['z'])
-        dx, dy, dz = center['x'] - follow['x'], center['y'] - follow['y'], center['z'] - follow['z']
-        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-        if dist > 2:
-            follow = dict(x=center['x'], y=center['y'], z=center['z'])
-        elif dist > 0:
-            step = min(1.0, (7 / VEL_PER_UNIT) * 0.05 / dist)  # chases at ~7 m/s
-            follow['x'] += dx * step; follow['y'] += dy * step; follow['z'] += dz * step
-        angle = (time.time() - started) / 2
-        x = follow['x'] + math.cos(angle) * radius
-        z = follow['z'] + math.sin(angle) * radius
+        here = (center['x'], center['y'], center['z'])
+        if not trail or trail[-1][1:] != here:
+            if trail and math.dist(trail[-1][1:], here) > 0.5:  # the player was teleported: start over
+                trail.clear()
+            trail.append((now, *here))
+        while len(trail) > 2 and trail[1][0] < now - delay - 1:
+            trail.pop(0)
+        x, y, z = at(now - delay)
+        x2, _, z2 = at(now - delay - 0.2)
+        vx, vz = (x - x2) / 0.2 * VEL_PER_UNIT, (z - z2) / 0.2 * VEL_PER_UNIT
+        speed = math.hypot(vx, vz)
+        if speed < 0.3:
+            vx = vz = 0.0
+        fx, fz = (vx / speed, vz / speed) if speed >= 0.3 else (0.0, 1.0)
         level = forced_level or center['level'] or '-'
-        state = ['lmsh', character, f'{x:.3f}', f'{follow["y"]:.3f}', f'{z:.3f}', 1,
-                 f'{-math.sin(angle) * radius / 2 * VEL_PER_UNIT:.3f}', f'{math.cos(angle) * radius / 2 * VEL_PER_UNIT:.3f}',
-                 f'{-math.sin(angle):.3f}', f'{math.cos(angle):.3f}', 0, 1, 0, level, 0, 0, 0, 0, 0, 0]
+        state = ['lmsh', character, f'{x:.4f}', f'{y:.4f}', f'{z:.4f}', 1, f'{vx:.3f}', f'{vz:.3f}',
+                 f'{fx:.3f}', f'{fz:.3f}', 0, 1, 0, level, 0, 0, 0, 0, 0, 0]
         ws.send('s|' + '|'.join(str(v) for v in state))
     except Exception as error:
         print(name, 'reconnecting:', error, flush=True)

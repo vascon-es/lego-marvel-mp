@@ -839,12 +839,18 @@ void UpdateGhosts() {
             const float ez = (target.pos.z - here.z) * kVelocityPerUnit + rvz * lead;
             const float ey = (target.pos.y - here.y) * kVelocityPerUnit;
             const float dist = std::sqrt(ex * ex + ez * ez);
-            if (ghost.last_teleport == 0 || dist > 4.0f || std::fabs(ey) > 4.0f) {
+            // Height: stairs, ramps and jumps make it differ for a moment; only a lasting gap (fell, other floor) or
+            // a huge one teleports.
+            if (std::fabs(ey) <= 4.0f) ghost.off_since = 0;
+            else if (!ghost.off_since) ghost.off_since = now;
+            const bool height_off = std::fabs(ey) > 12.0f || (ghost.off_since && now - ghost.off_since > 800);
+            if (ghost.last_teleport == 0 || dist > 4.0f || height_off) {
                 if (ghost.last_teleport == 0) ++g_motion.tp_first;
-                else if (std::fabs(ey) > 4.0f) ++g_motion.tp_height;
+                else if (height_off) ++g_motion.tp_height;
                 else ++g_motion.tp_far;
                 if (now - ghost.last_teleport > 300 && CallTeleport(ghost.object, target.pos, target.angle, kTeleportFlags)) {
                     ghost.last_teleport = now;
+                    ghost.off_since = 0;
                     ghost.still = target.pos;
                     ghost.still_since = now;
                     ++g_teleports;
