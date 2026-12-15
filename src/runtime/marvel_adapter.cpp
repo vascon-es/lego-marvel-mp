@@ -448,7 +448,8 @@ struct Ghost {
     unsigned last_action_seq = 0;
     ULONGLONG action_until = 0; // during an action the ghost is not teleported (teleporting cancels the action)
     ULONGLONG last_teleport = 0;
-    ULONGLONG off_since = 0;   // since when the ghost is too far from the friend's spot (0 = close enough)
+    ULONGLONG off_since = 0;
+    ULONGLONG last_drive = 0;  // mode 4: last frame the position was slid   // since when the ghost is too far from the friend's spot (0 = close enough)
     ULONGLONG retry_at = 0;    // stand-in in use: when to retry the right character
     ULONGLONG refresh_at = 0;  // created right after requesting the load: the model had not arrived yet
     int refreshes = 0;
@@ -474,8 +475,8 @@ unsigned g_created = 0, g_teleports = 0, g_failures = 0, g_actions = 0;
 
 constexpr std::size_t kMaxGhosts = 15;
 // Animation tests (commands "ghostmode" and "poke"): 0 = teleport only, 1 = teleport + velocity,
-// 2 = velocity, teleport only when far (> 1.5 m), 3 = moved like the AI (default: walks with animation).
-int g_ghost_mode = 3;
+// 2 = velocity, teleport only when far, 3 = moved like the AI, 4 = position slid every frame (default).
+int g_ghost_mode = 4;
 bool g_sync_actions = true; // replay the friend's actions on the ghost (command "actions 0" turns it off)
 std::vector<std::pair<unsigned, float>> g_pokes; // written on every ghost every frame
 constexpr float kHiddenDepth = -10000.0f;
@@ -791,6 +792,34 @@ void UpdateGhosts() {
                     ++g_failures;
                 }
             }
+        }
+        if (g_ghost_mode == 4) {
+            // Smooth follow (like the LEGO Dimensions MP): every frame the ghost's position slides towards the
+            // friend's, with the friend's velocity and facing so the walk/run animation plays. Teleport only when
+            // very far (loading, game teleport). No AI steering and no teleport per gap: that made them stutter.
+            Vec3 here{};
+            if (!ReadVec(ghost.object + g_options.position_offset, &here)) { g_ghosts.erase(found); continue; }
+            const float gx = target.pos.x - here.x, gy = target.pos.y - here.y, gz = target.pos.z - here.z;
+            const ULONGLONG last = ghost.last_drive ? ghost.last_drive : now;
+            const float dt = std::clamp(static_cast<float>(now - last) / 1000.0f, 0.0f, 0.1f);
+            ghost.last_drive = now;
+            if (ghost.last_teleport == 0 || gx * gx + gz * gz > kSnapDistance * kSnapDistance || std::fabs(gy) > kSnapDistance) {
+                if (CallTeleport(ghost.object, target.pos, target.angle, kTeleportFlags)) {
+                    ghost.last_teleport = now;
+                    ++g_teleports;
+                }
+            } else {
+                const float k = std::min(1.0f, dt * 8.0f); // ~0.12 s to close a gap
+                WriteVec(ghost.object + g_options.position_offset, {here.x + gx * k, here.y + gy * k, here.z + gz * k});
+            }
+            WriteFloat(ghost.object + kWantedVelocity, target.vel_x);
+            WriteFloat(ghost.object + kWantedVelocity + 8, target.vel_z);
+            WriteFloat(ghost.object + kVelocity, target.vel_x);
+            WriteFloat(ghost.object + kVelocity + 8, target.vel_z);
+            std::uint32_t angle_word = 0;
+            if (ReadU32(ghost.object + kAngleOffset, &angle_word))
+                WriteU32(ghost.object + kAngleOffset, (angle_word & 0xFFFF0000u) | (static_cast<std::uint32_t>(target.angle) & 0xFFFFu));
+            continue;
         }
         if (g_ghost_mode == 3) {
             // Fix drift by pulling towards the received position, on top of the friend's velocity.
