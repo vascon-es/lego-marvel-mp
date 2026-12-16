@@ -5,6 +5,7 @@
 #include "runtime/marvel_adapter.h"
 #include "runtime/overlay.h"
 #include "runtime/input_bridge.h"
+#include "runtime/mp_net.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1544,6 +1545,9 @@ void UpdateEnemies() {
     if (now < g_next_enemy_scan) return;
     g_next_enemy_scan = now + 100;
     const std::string level = LevelKey();
+    // Story missions: the local team (AI partner, the other heroes) fights across the whole arena and the waves only
+    // open when every henchman is down, so count deaths farther away there.
+    const bool story = level.find("Story") != std::string::npos;
     Vec3 me{};
     if (level.empty() || !g_local_player || !ReadVec(g_local_player + g_options.position_offset, &me)) return;
     for (auto& [object, info] : g_enemies) info.seen = false;
@@ -1562,7 +1566,7 @@ void UpdateEnemies() {
             if (remote != g_remote_killed.end()) {
                 g_remote_killed.erase(remote);
             } else if (!info.name.empty() && ReadVec(character + g_options.position_offset, &pos) &&
-                       std::hypot(pos.x - me.x, pos.z - me.z) < 25.0f && g_enemy_events.size() < 64) {
+                       std::hypot(pos.x - me.x, pos.z - me.z) < (story ? 70.0f : 25.0f) && g_enemy_events.size() < 64) {
                 char text[160];
                 std::snprintf(text, sizeof(text), "en|%s|%s|%.2f|%.2f|%.2f", level.c_str(), info.name.c_str(), pos.x, pos.y, pos.z);
                 g_enemy_events.push_back(text);
@@ -2005,6 +2009,16 @@ bool CutscenePlaying(std::uintptr_t* id) {
     return false;
 }
 
+// Campaign together: when the room owner's cutscene ends (skipped or not), the others skip theirs too ("cs|<level>"),
+// so everybody gets into the arena at the same time. Game thread only.
+std::vector<std::string> g_cutscene_events; // our "cs|" for the network (moved to g_outgoing_events by ExchangeEvents)
+ULONGLONG g_remote_skip_until = 0;          // the owner skipped: skip a cutscene playing (or starting) until then
+
+void ApplyRemoteCutsceneSkip() {
+    g_remote_skip_until = GetTickCount64() + 10000;
+    if (g_log) g_log("O dono da sala passou da cutscene: pulando aqui tambem.");
+}
+
 // Enter pressed by the cutscene skip: let go of it ~120 ms later, from the game thread (no extra thread).
 ULONGLONG g_release_return_at_ms = 0;
 WORD g_release_return_scan = 0;
@@ -2028,6 +2042,10 @@ void UpdateCutsceneSkip() {
     const ULONGLONG now = GetTickCount64();
     if (!playing) {
         if (seen && g_log) g_log("Cutscene terminou (" + std::to_string(presses) + " toque(s) de pular).");
+        const int self = runtime::mp_net::SelfId();
+        if (seen && self && self == runtime::mp_net::OwnerId() && g_cutscene_events.size() < 8) {
+            g_cutscene_events.push_back("cs|" + LevelKey()); // the owner is past it: the others skip theirs
+        }
         seen = 0;
         return;
     }
@@ -2040,7 +2058,8 @@ void UpdateCutsceneSkip() {
         if (g_log) g_log("Cutscene começou (" + Hex(id) + ")" + (g_skip_cutscenes ? "; pulando." : "."));
         return;
     }
-    if (!g_skip_cutscenes || presses >= 8 || now - seen_at < 800 || now - last_press < 500) return;
+    const bool skip = g_skip_cutscenes || now < g_remote_skip_until;
+    if (!skip || presses >= 8 || now - seen_at < 800 || now - last_press < 500) return;
     // Every cutscene can be skipped: the game checks allowcutskip (manager+0xD0) before the cutscene's own flag.
     std::uint32_t manager = 0;
     if (ReadU32(Rebase(kVaCutsceneManager), &manager) && manager) {
@@ -2134,9 +2153,11 @@ void ExchangeEvents() {
         incoming.swap(g_incoming_events);
         for (auto& e : g_blowup_events) if (g_outgoing_events.size() < 256) g_outgoing_events.push_back(std::move(e));
         for (auto& e : g_enemy_events) if (g_outgoing_events.size() < 256) g_outgoing_events.push_back(std::move(e));
+        for (auto& e : g_cutscene_events) if (g_outgoing_events.size() < 256) g_outgoing_events.push_back(std::move(e));
     }
     g_blowup_events.clear();
     g_enemy_events.clear();
+    g_cutscene_events.clear();
     for (const std::string& payload : incoming) {
         // "en|<level>|<name>|x|y|z": another player defeated an enemy there.
         if (payload.rfind("en|", 0) == 0) {
@@ -2150,6 +2171,11 @@ void ExchangeEvents() {
             where.y = std::strtof(parts[4].c_str(), nullptr);
             where.z = std::strtof(parts[5].c_str(), nullptr);
             ApplyRemoteKill(parts[1], parts[2], where);
+            continue;
+        }
+        // "cs|<level>": the room owner got past a cutscene.
+        if (payload.rfind("cs|", 0) == 0) {
+            ApplyRemoteCutsceneSkip();
             continue;
         }
         // "bu|<level>|<name>|<n>": another player broke this object.

@@ -156,6 +156,35 @@ void Tick() {
         for (int id : deactivated) g_adapter.remove_remote(id);
     }
 
+    // Campaign together: the engine has no safe "load level N" call (a level change needs a door object of the world),
+    // so a guest is told where the room owner went instead of being pulled there blindly. Once per new owner level,
+    // after both have been in different levels for 3 s (level changes pass through short loading levels).
+    {
+        static std::string told_level, pending_level;
+        static double pending_since = 0;
+        const int owner = runtime::mp_net::OwnerId(), self = runtime::mp_net::SelfId();
+        std::string owner_level;
+        if (owner && self && owner != self) {
+            std::lock_guard<std::mutex> lock(g_remote_mutex);
+            const auto it = g_remote.find(owner);
+            if (it != g_remote.end() && it->second.active && it->second.player.state.in_world) owner_level = it->second.player.state.level;
+        }
+        const bool differs = !owner_level.empty() && owner_level != "-" && local.in_world && local.level != "-" &&
+                             owner_level != local.level;
+        if (!differs) {
+            pending_level.clear();
+            if (!owner_level.empty() && owner_level == local.level) told_level = owner_level; // together again
+        } else if (owner_level != pending_level) {
+            pending_level = owner_level;
+            pending_since = now;
+        } else if (now - pending_since > 3.0 && told_level != owner_level) {
+            told_level = owner_level;
+            const std::size_t colon = owner_level.find(':');
+            const std::string name = colon == std::string::npos ? owner_level : owner_level.substr(colon + 1);
+            runtime::mp_net::LocalNotice("O dono da sala está em " + name + ": vá até lá para jogar a campanha junto.");
+        }
+    }
+
     runtime::multiplayer::input_bridge::ClearRemoteInput();
 }
 

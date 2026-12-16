@@ -54,6 +54,7 @@ std::atomic<bool> g_use_host_save{true};
 std::wstring g_saves_dir;                       // set before Start
 void (*g_log_fn)(const std::string&) = nullptr; // set before Start
 std::atomic<bool> g_fetch_busy{false};
+std::thread g_fetch_thread; // host-save download (joined before the next one; never a detached thread touching globals)
 std::atomic<int> g_fetch_last_code{-100};
 std::atomic<bool> g_is_host{false};      // Role=host in marvel_mp.ini (whoever created the room)
 std::atomic<bool> g_save_notice{false};  // the server said the owner's save changed ("h"): fetch it now
@@ -905,7 +906,8 @@ void StartHostSaveFetch() {
     const std::wstring password = savefiles::WideUtf8(g_password);
     const std::wstring saves_dir = g_saves_dir;
     const unsigned gen = g_session_gen.load();
-    std::thread([server, room, password, saves_dir, gen] {
+    if (g_fetch_thread.joinable()) g_fetch_thread.join(); // the previous download already ended (g_fetch_busy was false)
+    g_fetch_thread = std::thread([server, room, password, saves_dir, gen] {
         std::string rel, data, err;
         const int code = savefiles::FetchHostSaveHttp(server, savefiles::WideUtf8(room), password, &rel, &data, &err, 30000);
         const bool same_room = g_session_gen.load() == gen && !g_stop;
@@ -926,7 +928,7 @@ void StartHostSaveFetch() {
         }
         g_fetch_last_code = code;
         g_fetch_busy = false;
-    }).detach();
+    });
 }
 
 bool IsPrivateEndpoint() {
@@ -1016,6 +1018,7 @@ bool Start(const std::string& url, const std::string& room, const std::string& n
             // abort the game in its destructor. Detach it first.
             if (g_udp_thread.joinable()) g_udp_thread.detach();
             if (g_run_thread.joinable()) g_run_thread.detach();
+            if (g_fetch_thread.joinable()) g_fetch_thread.detach();
         });
         atexit_set = true;
     }
