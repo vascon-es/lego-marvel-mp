@@ -167,7 +167,7 @@ function onMessage(client, text) {
     if (parts.length !== 5) return;
     const index = Number(parts[1]), count = Number(parts[2]), path = parts[3], data = parts[4];
     if (!Number.isInteger(index) || !Number.isInteger(count) || count < 1 || count > 40 || index < 0 || index >= count) return;
-    if (!/^slot[0-9]{1,2}[\\/][A-Za-z0-9_.]{1,80}$/.test(path) || !/^[A-Za-z0-9+/=]*$/.test(data)) return;
+    if (!/^slot[0-9]{1,2}[\\/][A-Za-z0-9_.-]{1,80}$/i.test(path) || !/^[A-Za-z0-9+/=]*$/.test(data)) return;
     if (index === 0) client.upload = { path, count, pieces: [] };
     const up = client.upload;
     if (!up || up.path !== path || up.count !== count || up.pieces.length !== index) { client.upload = null; return; }

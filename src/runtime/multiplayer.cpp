@@ -1,13 +1,15 @@
 #include "runtime/multiplayer.h"
 
+#include <atomic>
 #include <chrono>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <set>
+#include <utility>
 
 #include "runtime/input_bridge.h"
 #include "runtime/mp_net.h"
-#include <map>
-#include <set>
-#include <iterator>
-#include <utility>
 
 namespace runtime::multiplayer {
 namespace {
@@ -18,49 +20,49 @@ struct RemoteRecord {
     RemotePlayer player;
 };
 GameAdapter g_adapter;
+std::mutex g_remote_mutex;
 std::map<int, RemoteRecord> g_remote;
-bool g_connected = false;
+std::atomic<bool> g_connected{false};
 constexpr double kStateTimeoutSeconds = 6.0;
-
-void Deactivate(RemoteRecord& record) {
-    if (record.active && g_adapter.remove_remote) g_adapter.remove_remote(record.player.id);
-    record.active = false;
-}
-
-void Remove(int id) {
-    auto it = g_remote.find(id);
-    if (it == g_remote.end()) return;
-    Deactivate(it->second);
-    g_remote.erase(it);
-}
 } // namespace
 
 void SetGameAdapter(GameAdapter adapter) { g_adapter = std::move(adapter); }
 
 bool Connect(const std::string& server, const std::string& room, const std::string& name, const std::string& password) {
     Disconnect();
-    g_connected = runtime::mp_net::Start(server, room, name, password);
-    if (g_connected) {
-        // The XInput hook only reads the local controller and hands the game frame to the adapter.
+    const bool ok = runtime::mp_net::Start(server, room, name, password);
+    g_connected = ok;
+    if (ok) {
         runtime::multiplayer::input_bridge::Install();
         runtime::multiplayer::input_bridge::SetEnabled(false);
     }
-    return g_connected;
+    return ok;
 }
 
 void Disconnect() {
-    if (g_connected) runtime::mp_net::Stop();
-    g_connected = false;
+    if (g_connected.exchange(false)) runtime::mp_net::Stop();
     runtime::multiplayer::input_bridge::SetEnabled(false);
     runtime::multiplayer::input_bridge::ClearRemoteInput();
-    while (!g_remote.empty()) Remove(g_remote.begin()->first);
+
+    std::vector<int> to_remove;
+    {
+        std::lock_guard<std::mutex> lock(g_remote_mutex);
+        for (const auto& [id, rec] : g_remote) {
+            if (rec.active) to_remove.push_back(id);
+        }
+        g_remote.clear();
+    }
+    if (g_adapter.remove_remote) {
+        for (int id : to_remove) g_adapter.remove_remote(id);
+    }
 }
 
-bool Connected() { return g_connected; }
+bool Connected() { return g_connected.load(); }
 std::string StatusText() { return runtime::mp_net::StatusText(); }
 int SelfId() { return runtime::mp_net::SelfId(); }
 
 std::vector<RemotePlayer> RemotePlayers() {
+    std::lock_guard<std::mutex> lock(g_remote_mutex);
     std::vector<RemotePlayer> players;
     players.reserve(g_remote.size());
     for (const auto& entry : g_remote) {
@@ -70,7 +72,7 @@ std::vector<RemotePlayer> RemotePlayers() {
 }
 
 void Tick() {
-    if (!g_connected) return;
+    if (!g_connected.load()) return;
 
     PlayerState local;
     const bool have_local_state = g_adapter.capture_local && g_adapter.capture_local(local);
@@ -82,7 +84,6 @@ void Tick() {
     }
     runtime::multiplayer::input_bridge::ControllerInput local_input;
     if (runtime::multiplayer::input_bridge::GetLocalInput(&local_input)) {
-        // buttons carries the character's action (filled by the adapter), not the XInput buttons.
         local.left_trigger = local_input.left_trigger;
         local.right_trigger = local_input.right_trigger;
         local.left_x = local_input.left_x;
@@ -105,44 +106,56 @@ void Tick() {
             if (payload.rfind("g|", 0) == 0) g_adapter.apply_remote_event(peer_id, payload.substr(2));
         }
     } else {
-        // Drain the buffer even without an adapter, so old events are not applied when one is set later.
         runtime::mp_net::TakeEvents();
     }
 
     const double now = runtime::mp_net::Now();
     const auto peers = runtime::mp_net::Peers();
     std::set<int> present;
-    for (const auto& peer : peers) {
-        present.insert(peer.id);
-        if (peer.state.empty()) continue;
-        auto& record = g_remote[peer.id];
-        if (peer.seq != record.seq) {
-            PlayerState state;
-            if (DecodeState(peer.state, &state)) {
-                const bool first_update = !record.active;
-                record.seq = peer.seq;
-                record.received = peer.state_time;
-                record.active = true;
-                record.player = {peer.id, peer.name, std::move(state), peer.state_time};
-                if (g_adapter.update_remote) g_adapter.update_remote(record.player, first_update);
+    std::vector<std::pair<RemotePlayer, bool>> updates;
+    std::vector<int> deactivated;
+
+    {
+        std::lock_guard<std::mutex> lock(g_remote_mutex);
+        for (const auto& peer : peers) {
+            present.insert(peer.id);
+            if (peer.state.empty()) continue;
+            auto& record = g_remote[peer.id];
+            if (peer.seq != record.seq) {
+                PlayerState state;
+                if (DecodeState(peer.state, &state)) {
+                    const bool first_update = !record.active;
+                    record.seq = peer.seq;
+                    record.received = peer.state_time;
+                    record.active = true;
+                    record.player = {peer.id, peer.name, std::move(state), peer.state_time};
+                    updates.emplace_back(record.player, first_update);
+                }
+            } else {
+                record.player.name = peer.name;
             }
-        } else {
-            record.player.name = peer.name;
+            if (record.active && now - record.received > kStateTimeoutSeconds) {
+                record.active = false;
+                deactivated.push_back(record.player.id);
+            }
         }
-        if (record.active && now - record.received > kStateTimeoutSeconds) Deactivate(record);
-    }
-    for (auto it = g_remote.begin(); it != g_remote.end();) {
-        if (!present.count(it->first)) {
-            const int id = it->first;
-            ++it;
-            Remove(id);
-        } else {
-            ++it;
+        for (auto it = g_remote.begin(); it != g_remote.end();) {
+            if (!present.count(it->first)) {
+                if (it->second.active) deactivated.push_back(it->first);
+                it = g_remote.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
 
-    // No co-op: the other players appear as extra characters created by the adapter,
-    // never as the game's P2. The virtual P2 controller always stays disconnected.
+    if (g_adapter.update_remote) {
+        for (const auto& [player, first] : updates) g_adapter.update_remote(player, first);
+    }
+    if (g_adapter.remove_remote) {
+        for (int id : deactivated) g_adapter.remove_remote(id);
+    }
+
     runtime::multiplayer::input_bridge::ClearRemoteInput();
 }
 

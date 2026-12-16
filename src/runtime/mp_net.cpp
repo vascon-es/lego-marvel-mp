@@ -7,15 +7,17 @@
 #include <winhttp.h>
 
 #include "runtime/save_files.h"
+#include "runtime/steam_save_hook.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <deque>
-#include <cstdio>
-#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <random>
@@ -43,30 +45,36 @@ std::string g_refused;               // code of the final refusal (g_mutex)
 std::vector<std::string> g_commands; // owner L/x and game events, sent by the thread (g_mutex)
 std::vector<std::pair<int, std::string>> g_events_in; // game events received (g_mutex)
 std::string g_password;
-std::atomic<bool> g_in_session{false}; // connected (Stop waits for the "q" to go out)
-std::atomic<bool> g_end_session{false}; // the server refused: stop (Render's proxy does not forward the close)
+std::string g_raw_url;
+std::atomic<bool> g_in_session{false};
+std::atomic<bool> g_end_session{false};
 std::atomic<bool> g_stop{false};
-bool g_started = false; // the thread is detached: there is no join at process exit
+std::atomic<bool> g_exiting{false};
+std::thread g_net_thread;
+std::mutex g_lifecycle_mutex;
+
+// Active WinHTTP handles so Stop() can immediately unblock a 60s cold-start connect or WebSocket receive.
+std::mutex g_handle_mutex;
+HINTERNET g_active_request = nullptr;
+HINTERNET g_active_ws = nullptr;
+
+// Host-save sync configuration
+std::atomic<bool> g_use_host_save{true};
+std::atomic<bool> g_join_role{false};
+std::atomic<bool> g_host_save_ready_signal{false};
+std::wstring g_saves_dir;
+
 Url g_url;
 std::string g_room, g_name;
 const auto g_epoch = std::chrono::steady_clock::now();
 
 // ---- Direct connection (P2P) ----
-// The room server still finds the players and carries the world events (reliable, in order). Each player's state
-// (position, ~30 per second) goes straight from PC to PC over UDP when the NAT allows it:
-//  1. each side opens a UDP socket and asks a public STUN server for its address as seen from the internet;
-//  2. it sends through the room (event "~p", ignored by old versions) a secret code + its addresses
-//     (internet, local network and 127.0.0.1);
-//  3. both sides send "hello" to each other's addresses at the same time (opens the path in both NATs);
-//  4. the link only counts as direct after a reply ("a") to our hello: the path works both ways.
-// With no direct path to someone (symmetric NAT, firewall, old version), the state keeps going through the server.
-// Packets: LMSHMP|h|from|code|time  LMSHMP|a|from|code|time  LMSHMP|s|from|code|seq|state
 struct Link {
-    unsigned long long token = 0; // the other side's code (arrived through the room)
+    unsigned long long token = 0;
     std::vector<sockaddr_in> candidates;
-    sockaddr_in addr{};           // where their packets come from
+    sockaddr_in addr{};
     bool has_addr = false;
-    bool direct = false;          // we got a reply to our hello recently
+    bool direct = false;
     double last_ack = -100, last_state_rx = -100, last_punch = -100, last_hello = -100, announced = -100;
     int rtt_ms = 0;
     unsigned last_seq = 0;
@@ -87,13 +95,18 @@ int g_stun_tries = 0;
 unsigned g_udp_seq = 0;
 
 // ---- Network panel: NAT diagnosis, chat, ping test, who left ----
-std::string g_stun_seen[2];               // address each STUN server saw (g_mutex)
-double g_p2p_open_time = 0;               // when the socket opened (to give the NAT verdict)
+std::string g_stun_seen[2];               // g_mutex
+double g_p2p_open_time = 0;
 std::deque<ChatLine> g_chat;              // g_mutex
 unsigned g_chat_seq = 0;
 std::map<int, PingResult> g_pings;        // g_mutex
-std::map<int, std::pair<std::string, double>> g_left; // who left: name, when (g_mutex)
+std::map<int, std::pair<std::string, double>> g_left; // g_mutex
 unsigned g_ping_seq = 0;
+
+std::string UpperAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
 
 std::string CleanChat(std::string t) {
     std::string out;
@@ -110,25 +123,18 @@ void AddChat(int from, const std::string& name, const std::string& text, bool se
     ++g_chat_seq;
 }
 
-std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
-
-std::string Narrow(const std::wstring& value) {
-    if (value.empty()) return {};
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string result(static_cast<size_t>(needed), '\0');
-    if (WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), needed, nullptr, nullptr) != needed) return {};
-    return result;
-}
+std::wstring Widen(const std::string& s) { return savefiles::WideUtf8(s); }
+std::string Narrow(const std::wstring& value) { return savefiles::NarrowUtf8(value); }
 
 bool ParseUrl(const std::string& text, Url* out) {
+    *out = Url{};
     std::string rest;
     if (text.rfind("wss://", 0) == 0) {
         out->secure = true;
         rest = text.substr(6);
     } else if (text.rfind("ws://", 0) == 0) {
         rest = text.substr(5);
-    } else if (text.rfind("https://", 0) == 0) { // accepts the server's website address
+    } else if (text.rfind("https://", 0) == 0) {
         out->secure = true;
         rest = text.substr(8);
     } else if (text.rfind("http://", 0) == 0) {
@@ -160,7 +166,7 @@ void SetStatus(const std::string& s) {
     std::fflush(stdout);
 }
 
-std::string Clean(std::string s, size_t limit) { // no '|' or line breaks in the fields
+std::string Clean(std::string s, size_t limit) {
     for (char& c : s) {
         if (c == '|' || c == '\n' || c == '\r') c = ' ';
     }
@@ -198,15 +204,15 @@ std::string Hex(unsigned long long v) {
 }
 
 void SendUdp(const sockaddr_in& to, const std::string& data) {
-    if (g_udp == INVALID_SOCKET) return;
-    sendto(g_udp, data.data(), static_cast<int>(data.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+    SOCKET s = g_udp;
+    if (s == INVALID_SOCKET) return;
+    sendto(s, data.data(), static_cast<int>(data.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 }
 
 std::string Packet(char kind, const std::string& tail) {
     return std::string("LMSHMP|") + kind + "|" + std::to_string(g_self.load()) + "|" + Hex(g_token) + "|" + tail;
 }
 
-// Addresses for the others to try: the internet one (STUN), the local network ones and the PC's own. g_mutex.
 void RebuildCandidates() {
     sockaddr_in bound{};
     int len = sizeof(bound);
@@ -233,7 +239,7 @@ void RebuildCandidates() {
     loop.sin_family = AF_INET;
     loop.sin_port = port;
     inet_pton(AF_INET, "127.0.0.1", &loop.sin_addr);
-    list.push_back(EpText(loop)); // two games on the same PC (tests)
+    list.push_back(EpText(loop));
     std::string text;
     for (const std::string& t : list) text += (text.empty() ? "" : ",") + t;
     if (text != g_candidates) {
@@ -242,11 +248,8 @@ void RebuildCandidates() {
     }
 }
 
-// Asks both servers at the same time, from the same socket. If both see the same port, the NAT keeps the
-// mapping for any destination ("cone"): opening from both sides works. Different ports = symmetric NAT
-// (each destination gets a new port): direct connection almost always fails and the game stays on the server.
 void SendStun() {
-    if (g_stun_servers.empty()) return;
+    if (g_stun_servers.empty() || g_udp == INVALID_SOCKET) return;
     unsigned char req[20] = {0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42};
     std::memcpy(req + 8, g_stun_tx, 12);
     ++g_stun_tries;
@@ -255,7 +258,6 @@ void SendStun() {
     }
 }
 
-// STUN reply: our address as seen from the internet (XOR-MAPPED-ADDRESS, or MAPPED-ADDRESS on old servers).
 void HandleStun(const unsigned char* b, int n, const sockaddr_in& from) {
     if (n < 20 || b[0] != 0x01 || b[1] != 0x01 || b[4] != 0x21 || b[5] != 0x12 || b[6] != 0xA4 || b[7] != 0x42) return;
     if (std::memcmp(b + 8, g_stun_tx, 12) != 0) return;
@@ -277,19 +279,13 @@ void HandleStun(const unsigned char* b, int n, const sockaddr_in& from) {
             a.sin_port = htons(port);
             std::memcpy(&a.sin_addr, ip, 4);
             const std::string ep = EpText(a);
-            bool changed = false;
             {
                 std::lock_guard lock(g_mutex);
-                changed = g_public_ep != ep;
                 g_public_ep = ep;
                 for (size_t i = 0; i < g_stun_servers.size() && i < 2; ++i) {
                     if (SameEp(g_stun_servers[i], from)) g_stun_seen[i] = ep;
                 }
                 RebuildCandidates();
-            }
-            if (changed) {
-                std::printf("[MP] P2P: endereco na internet descoberto (STUN)\n");
-                std::fflush(stdout);
             }
             return;
         }
@@ -322,7 +318,7 @@ void HandleUdp(const char* data, int n, const sockaddr_in& from) {
     const int id = std::atoi(f[2].c_str());
     const unsigned long long token = std::strtoull(f[3].c_str(), nullptr, 16);
     const double now = Now();
-    std::string reply, joined_name;
+    std::string reply;
     {
         std::lock_guard lock(g_mutex);
         auto peer = g_peers.find(id);
@@ -332,18 +328,15 @@ void HandleUdp(const char* data, int n, const sockaddr_in& from) {
         l.addr = from;
         l.has_addr = true;
         if (kind == 'h') {
-            reply = Packet('a', f[4]); // send their time back: they measure the round trip
+            reply = Packet('a', f[4]);
         } else if (kind == 'a') {
             const int rtt = static_cast<int>((now - std::atof(f[4].c_str())) * 1000.0);
             if (rtt >= 0 && rtt < 5000) l.rtt_ms = l.rtt_ms ? (l.rtt_ms * 3 + rtt) / 4 : rtt;
             l.last_ack = now;
-            if (!l.direct) {
-                l.direct = true;
-                joined_name = peer->second.name;
-            }
+            l.direct = true;
         } else if (kind == 's' && f.size() >= 6) {
             const unsigned seq = static_cast<unsigned>(std::strtoul(f[4].c_str(), nullptr, 10));
-            if (seq > l.last_seq || l.last_seq - seq > 1000000u) { // newer (or the other side restarted its counter)
+            if (seq > l.last_seq || l.last_seq - seq > 1000000u) {
                 l.last_seq = seq;
                 l.last_state_rx = now;
                 Peer& p = peer->second;
@@ -354,28 +347,39 @@ void HandleUdp(const char* data, int n, const sockaddr_in& from) {
         }
     }
     if (!reply.empty()) SendUdp(from, reply);
-    if (!joined_name.empty()) {
-        std::printf("[MP] conexao direta (P2P) com %s\n", joined_name.c_str());
-        std::fflush(stdout);
-    }
 }
 
 void UdpReceiver() {
     char buffer[2048];
-    while (g_udp_run) {
+    while (g_udp_run && !g_exiting) {
+        SOCKET s = g_udp;
+        if (s == INVALID_SOCKET) break;
         fd_set set;
         FD_ZERO(&set);
-        FD_SET(g_udp, &set);
+        FD_SET(s, &set);
         timeval tv{0, 100000};
         if (select(0, &set, nullptr, nullptr, &tv) <= 0) continue;
         sockaddr_in from{};
         int from_len = sizeof(from);
-        const int n = recvfrom(g_udp, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_len);
+        const int n = recvfrom(s, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_len);
         if (n > 0 && from.sin_family == AF_INET) HandleUdp(buffer, n, from);
     }
 }
 
+void P2PClose() {
+    g_udp_run = false;
+    if (g_udp != INVALID_SOCKET) {
+        closesocket(g_udp);
+        g_udp = INVALID_SOCKET;
+    }
+    if (g_udp_thread.joinable()) {
+        if (g_exiting || g_udp_thread.get_id() == std::this_thread::get_id()) g_udp_thread.detach();
+        else g_udp_thread.join();
+    }
+}
+
 void P2POpen() {
+    P2PClose(); // Never assign to a joinable g_udp_thread (would call std::terminate).
     static bool wsa = false;
     if (!wsa) {
         WSADATA data;
@@ -388,11 +392,7 @@ void P2POpen() {
         if (!g_token) g_token = 1;
     }
     g_udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (g_udp == INVALID_SOCKET) {
-        std::printf("[MP] P2P indisponivel (socket UDP); tudo vai pelo servidor\n");
-        return;
-    }
-    // Without this, a "port closed" (ICMP) from an address that does not answer makes the next recvfrom fail.
+    if (g_udp == INVALID_SOCKET) return;
     BOOL no_reset = FALSE;
     DWORD ignored = 0;
     WSAIoctl(g_udp, _WSAIOW(IOC_VENDOR, 12), &no_reset, sizeof(no_reset), nullptr, 0, &ignored, nullptr, nullptr);
@@ -402,7 +402,7 @@ void P2POpen() {
     char port_env[16] = {};
     const DWORD port_chars = GetEnvironmentVariableA("LD_MP_P2P_PORT", port_env, static_cast<DWORD>(sizeof(port_env)));
     const int fixed_port = port_chars > 0 && port_chars < sizeof(port_env) ? std::atoi(port_env) : 0;
-    any.sin_port = htons(static_cast<u_short>(fixed_port >= 1 && fixed_port <= 65535 ? fixed_port : 0)); // optional: fixed port
+    any.sin_port = htons(static_cast<u_short>(fixed_port >= 1 && fixed_port <= 65535 ? fixed_port : 0));
     if (bind(g_udp, reinterpret_cast<sockaddr*>(&any), sizeof(any)) != 0) {
         any.sin_port = 0;
         bind(g_udp, reinterpret_cast<sockaddr*>(&any), sizeof(any));
@@ -423,25 +423,17 @@ void P2POpen() {
     {
         std::lock_guard lock(g_mutex);
         g_public_ep.clear();
+        g_stun_seen[0].clear();
+        g_stun_seen[1].clear();
         RebuildCandidates();
     }
     g_stun_tries = 0;
     g_last_stun = -100;
-    g_stun_seen[0].clear();
-    g_stun_seen[1].clear();
     g_p2p_open_time = Now();
     g_udp_run = true;
     g_udp_thread = std::thread(UdpReceiver);
 }
 
-void P2PClose() {
-    g_udp_run = false;
-    if (g_udp_thread.joinable()) g_udp_thread.join();
-    if (g_udp != INVALID_SOCKET) closesocket(g_udp);
-    g_udp = INVALID_SOCKET;
-}
-
-// Called by the connection thread every ~33 ms: STUN, announcement, "hello" to open the path and keep it alive.
 void P2PTick(double now) {
     if (g_udp == INVALID_SOCKET) return;
     bool have_public = false;
@@ -449,14 +441,12 @@ void P2PTick(double now) {
         std::lock_guard lock(g_mutex);
         have_public = !g_public_ep.empty();
     }
-    // STUN: at first until it answers (one try per second, 8 at most); then every 25 s (the NAT changes the mapping)
     if ((!have_public && g_stun_tries < 8 && now - g_last_stun > 1.0) || now - g_last_stun > 25.0) {
         g_last_stun = now;
         SendStun();
     }
     if (!g_p2p_on || !g_self) return;
     std::vector<std::pair<sockaddr_in, std::string>> out;
-    std::vector<std::string> lost;
     bool any_missing = false;
     {
         std::lock_guard lock(g_mutex);
@@ -469,28 +459,23 @@ void P2PTick(double now) {
         std::snprintf(t, sizeof(t), "%.4f", now);
         for (auto& [id, l] : g_links) {
             if (!l.token) continue;
-            if (l.direct && now - l.last_ack > 4.0) { // no reply: the path closed
-                l.direct = false;
-                auto peer = g_peers.find(id);
-                lost.push_back(peer == g_peers.end() ? std::to_string(id) : peer->second.name);
-            }
+            if (l.direct && now - l.last_ack > 4.0) l.direct = false;
             if (l.direct) {
-                if (now - l.last_hello > 1.0) { // keeps the path open and measures the round trip
+                if (now - l.last_hello > 1.0) {
                     l.last_hello = now;
                     out.push_back({l.addr, Packet('h', t)});
                 }
                 continue;
             }
-            const double every = now - l.announced < 20.0 ? 0.25 : 2.0; // right after the announcement: insist
+            const double every = now - l.announced < 20.0 ? 0.25 : 2.0;
             if (now - l.last_punch < every) continue;
             l.last_punch = now;
             for (const sockaddr_in& c : l.candidates) out.push_back({c, Packet('h', t)});
             if (l.has_addr && std::none_of(l.candidates.begin(), l.candidates.end(),
                                            [&](const sockaddr_in& c) { return SameEp(c, l.addr); })) {
-                out.push_back({l.addr, Packet('h', t)}); // the address they already talked to us from
+                out.push_back({l.addr, Packet('h', t)});
             }
         }
-        // Announcement through the room: when something changed, or every 5 s while a direct path is missing with someone
         const bool announce = g_announce_now.exchange(false) || (any_missing && now - g_last_announce > 5.0);
         if (announce && !g_candidates.empty() && g_commands.size() < 256) {
             g_last_announce = now;
@@ -498,20 +483,15 @@ void P2PTick(double now) {
         }
     }
     for (const auto& [to, data] : out) SendUdp(to, data);
-    for (const std::string& name : lost) {
-        std::printf("[MP] conexao direta com %s caiu; usando o servidor\n", name.c_str());
-    }
-    if (!lost.empty()) std::fflush(stdout);
 }
 
-// "~p|code|ip:port,..." arrived through the room (g_mutex held)
 void OnAnnouncement(int id, const std::string& body) {
     if (id == g_self) return;
     const std::vector<std::string> f = Split(body, '|', 2);
     if (f.size() < 2) return;
     Link& l = g_links[id];
     const unsigned long long token = std::strtoull(f[0].c_str(), nullptr, 16);
-    if (l.token != token) { // another game (reconnected): start from scratch
+    if (l.token != token) {
         l = Link{};
         l.token = token;
     }
@@ -522,14 +502,12 @@ void OnAnnouncement(int id, const std::string& body) {
     }
     l.announced = Now();
     l.last_punch = -100;
-    // whoever arrived later does not have ours yet: reply (at most once per second)
     if (!l.direct && l.announced - g_last_announce_reply > 1.0) {
         g_last_announce_reply = l.announced;
         g_announce_now = true;
     }
 }
 
-// State goes direct to whoever has a path; returns true if someone is still missing (then it goes via the server too).
 bool SendStateDirect(const std::string& state) {
     std::vector<sockaddr_in> to;
     bool need_relay = false;
@@ -552,7 +530,11 @@ bool SendStateDirect(const std::string& state) {
     return need_relay || to.empty();
 }
 
+std::atomic<double> g_last_rx{0.0};
+std::atomic<bool> g_new_peer_joined{false};
+
 void Handle(const std::string& msg) {
+    g_last_rx = Now();
     const size_t a = msg.find('|');
     const std::string kind = msg.substr(0, a);
     const std::string rest = a == std::string::npos ? std::string() : msg.substr(a + 1);
@@ -562,7 +544,7 @@ void Handle(const std::string& msg) {
         g_announce_now = true;
         return;
     }
-    if (kind == "t") { // our ping came back: round trip to the server
+    if (kind == "t") {
         const double sent = std::atof(rest.c_str());
         const int rtt = static_cast<int>((Now() - sent) * 1000.0);
         if (rtt >= 0 && rtt < 5000) {
@@ -579,7 +561,7 @@ void Handle(const std::string& msg) {
         g_locked = rest == "1";
         return;
     }
-    if (kind == "e") { // e|code|text (the server closes the connection right after)
+    if (kind == "e") {
         const size_t bar = rest.find('|');
         const std::string code = rest.substr(0, bar);
         SetStatus("servidor recusou: " + (bar == std::string::npos ? rest : rest.substr(bar + 1)));
@@ -598,34 +580,34 @@ void Handle(const std::string& msg) {
         Peer& p = g_peers[id];
         p.id = id;
         p.name = tail;
-        std::printf("[MP] %s entrou na sala\n", tail.c_str());
-        g_announce_now = true; // the newcomer needs our addresses
+        g_announce_now = true;
+        g_new_peer_joined = true;
         g_left.erase(id);
     } else if (kind == "l") {
         auto it = g_peers.find(id);
         if (it != g_peers.end()) {
-            std::printf("[MP] %s saiu da sala\n", it->second.name.c_str());
             g_left[id] = {it->second.name, Now()};
             g_peers.erase(it);
         }
         g_links.erase(id);
         g_pings.erase(id);
-    } else if (kind == "s" && tail.rfind("!~p|", 0) == 0) { // addresses for the direct connection
+    } else if (kind == "s" && tail.rfind("!~p|", 0) == 0) {
         OnAnnouncement(id, tail.substr(4));
-    } else if (kind == "s" && tail.rfind("!~c|", 0) == 0) { // room chat
+    } else if (kind == "s" && tail.rfind("!~s|", 0) == 0) { // host finished uploading or updating their save
+        if (id == g_owner.load() && id != g_self.load()) g_host_save_ready_signal = true;
+    } else if (kind == "s" && tail.rfind("!~c|", 0) == 0) {
         auto peer = g_peers.find(id);
         const std::string text = CleanChat(tail.substr(4));
         if (!text.empty() && id != g_self) {
             const std::string name = peer == g_peers.end() ? "?" : peer->second.name;
             AddChat(id, name, text, false);
-            std::printf("[MP] chat %s: %s\n", name.c_str(), text.c_str());
         }
-    } else if (kind == "s" && tail.rfind("!~q|", 0) == 0) { // someone tests the ping with me (through the server)
+    } else if (kind == "s" && tail.rfind("!~q|", 0) == 0) {
         const std::vector<std::string> f = Split(tail.substr(4), '|', 3);
         if (f.size() == 3 && std::atoi(f[0].c_str()) == g_self && g_commands.size() < 256) {
             g_commands.push_back("s|!~r|" + std::to_string(id) + "|" + f[1] + "|" + f[2]);
         }
-    } else if (kind == "s" && tail.rfind("!~r|", 0) == 0) { // reply to our ping test
+    } else if (kind == "s" && tail.rfind("!~r|", 0) == 0) {
         const std::vector<std::string> f = Split(tail.substr(4), '|', 3);
         auto it = g_pings.find(id);
         if (f.size() == 3 && std::atoi(f[0].c_str()) == g_self && it != g_pings.end() && it->second.pending) {
@@ -633,11 +615,11 @@ void Handle(const std::string& msg) {
             if (ms >= 0 && ms < 10000) it->second.server_ms = ms;
             it->second.pending = false;
         }
-    } else if (kind == "s" && !tail.empty() && tail[0] == '!') { // s|id|!payload: game event (broke an object...)
+    } else if (kind == "s" && !tail.empty() && tail[0] == '!') {
         if (g_events_in.size() < 512) g_events_in.emplace_back(id, tail.substr(1));
     } else if (kind == "s") {
         auto link = g_links.find(id);
-        if (link != g_links.end() && Now() - link->second.last_state_rx < 1.5) return; // already arrives direct (newer)
+        if (link != g_links.end() && Now() - link->second.last_state_rx < 1.5) return;
         Peer& p = g_peers[id];
         p.id = id;
         p.state = tail;
@@ -647,14 +629,14 @@ void Handle(const std::string& msg) {
 }
 
 bool SendText(HINTERNET ws, const std::string& text) {
-    return WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, const_cast<char*>(text.data()),
-                                static_cast<DWORD>(text.size())) == NO_ERROR;
+    return ws && WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, const_cast<char*>(text.data()),
+                                      static_cast<DWORD>(text.size())) == NO_ERROR;
 }
 
 void Receiver(HINTERNET ws, std::atomic<bool>* alive) {
     std::string message;
     char buffer[4096];
-    while (!g_stop) {
+    while (!g_stop && !g_exiting) {
         DWORD read = 0;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE type{};
         if (WinHttpWebSocketReceive(ws, buffer, sizeof(buffer), &read, &type) != NO_ERROR) break;
@@ -670,8 +652,63 @@ void Receiver(HINTERNET ws, std::atomic<bool>* alive) {
     *alive = false;
 }
 
-// One connection: open, join the room, send the state ~20 Hz until it drops.
+// Reads the local player's real newest save (prefers live ISteamRemoteStorage, falls back to disk folder).
+bool ReadLocalSaveForUpload(std::wstring* cached_dir, std::string* out_path, std::string* out_data, std::string* out_key) {
+    auto sanitize_path = [](std::string p) {
+        for (char& c : p) {
+            if (c == '\\') c = '/';
+            else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        // Guarantee compatibility with Render server's strict /^slot[0-9]{1,2}\/[A-Za-z0-9_.]{1,80}$/ check.
+        if (p.rfind("slot", 0) != 0 || p.find('/') == std::string::npos) {
+            p = "slot1/game1.legomarvelsuperheroessavegamedata";
+        }
+        return p;
+    };
+    if (steam_save::ReadRealNewestSave(out_path, out_data, out_key)) {
+        *out_path = sanitize_path(*out_path);
+        return true;
+    }
+    if (cached_dir->empty()) *cached_dir = savefiles::SavedGamesDir();
+    savefiles::SaveFile newest;
+    if (cached_dir->empty() || !savefiles::Newest(*cached_dir, &newest)) return false;
+    char key[96];
+    std::snprintf(key, sizeof(key), "|%08lX%08lX|%llu", newest.time.dwHighDateTime, newest.time.dwLowDateTime, newest.size);
+    std::string raw_path;
+    for (wchar_t c : newest.relative) raw_path += c == L'\\' ? '/' : static_cast<char>(c);
+    *out_path = sanitize_path(raw_path);
+    *out_key = *out_path + key;
+    if (!out_data) return true;
+    return savefiles::ReadAll(*cached_dir + L"\\" + newest.relative, out_data);
+}
+
+void TryPreJoinHostSaveWait() {
+    if (!g_use_host_save.load() || !g_join_role.load()) return;
+    const std::string want_room = UpperAscii(g_room);
+    if (UpperAscii(steam_save::ActiveHostSaveRoom()) == want_room) return;
+
+    // Wait up to ~12 s if the room does not exist yet ("sala vazia"), so a fast-loading joiner
+    // never creates the room ahead of the actual host and steals owner=1.
+    for (int i = 0; i < 8 && !g_stop && !g_exiting; ++i) {
+        std::string rel, data, err;
+        const int code = savefiles::FetchHostSaveHttp(Widen(g_raw_url), Widen(want_room), Widen(g_password), &rel, &data, &err, 8000);
+        if (code == 200 && !data.empty()) {
+            steam_save::SetVirtualHostSave(want_room, rel, data);
+            if (!g_saves_dir.empty()) savefiles::WritePendingHostSave(g_saves_dir, want_room, rel, data);
+            return;
+        }
+        if (code == 403) return;
+        // If room exists ("o dono ainda nao enviou o save"), we can safely join WS as non-owner and fetch when !~s arrives.
+        if (code == 404 && err.find("sala vazia") == std::string::npos) return;
+        SetStatus("aguardando o host criar a sala " + want_room + "...");
+        for (int w = 0; w < 15 && !g_stop && !g_exiting; ++w) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
 void Session(HINTERNET session) {
+    TryPreJoinHostSaveWait();
+    if (g_stop || g_exiting) return;
+
     HINTERNET connect = WinHttpConnect(session, g_url.host.c_str(), g_url.port, 0);
     if (!connect) {
         SetStatus("sem conexao com o servidor");
@@ -679,39 +716,67 @@ void Session(HINTERNET session) {
     }
     HINTERNET request = WinHttpOpenRequest(connect, L"GET", g_url.path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                            WINHTTP_DEFAULT_ACCEPT_TYPES, g_url.secure ? WINHTTP_FLAG_SECURE : 0);
+    {
+        std::lock_guard<std::mutex> hlock(g_handle_mutex);
+        g_active_request = request;
+    }
     HINTERNET ws = nullptr;
-    if (request && WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
+    if (!g_stop && request && WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
         WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
         WinHttpReceiveResponse(request, nullptr)) {
         DWORD status = 0, size = sizeof(status);
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                            &status, &size, WINHTTP_NO_HEADER_INDEX);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_HEADER_NAME_BY_INDEX | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
         if (status == 101) {
             ws = WinHttpWebSocketCompleteUpgrade(request, 0);
         } else {
             SetStatus("o servidor respondeu " + std::to_string(status) + " (esperava 101)");
         }
-    } else {
+    } else if (!g_stop) {
         SetStatus("sem conexao com o servidor (erro " + std::to_string(GetLastError()) + ")");
     }
+    {
+        std::lock_guard<std::mutex> hlock(g_handle_mutex);
+        g_active_request = nullptr;
+        g_active_ws = ws;
+    }
     if (request) WinHttpCloseHandle(request);
-    if (!ws) {
+    if (!ws || g_stop) {
+        if (ws) WinHttpCloseHandle(ws);
+        {
+            std::lock_guard<std::mutex> hlock(g_handle_mutex);
+            g_active_ws = nullptr;
+        }
         WinHttpCloseHandle(connect);
         return;
     }
-    SetStatus("entrando na sala " + g_room + "...");
+
+    const std::string room_upper = UpperAscii(g_room);
+    SetStatus("entrando na sala " + room_upper + "...");
     g_end_session = false;
     g_in_session = true;
-    SendText(ws, "j|" + g_room + "|" + g_name + "|" + std::to_string(kProtocol) + "|" + g_password);
+    g_last_rx = Now();
+    g_host_save_ready_signal = false;
+    g_new_peer_joined = false;
+    SendText(ws, "j|" + room_upper + "|" + g_name + "|" + std::to_string(kProtocol) + "|" + g_password);
+
     std::atomic<bool> alive{true};
     std::thread receiver(Receiver, ws, &alive);
     auto last_keepalive = std::chrono::steady_clock::now();
     auto last_ping = last_keepalive - std::chrono::seconds(2);
     auto last_state = last_keepalive;
-    auto last_save_check = last_keepalive - std::chrono::seconds(10);
-    std::string uploaded_save; // which save (path + time + size) the server has from us
-    std::wstring saved_games;
-    while (!g_stop && alive && !g_end_session) {
+    auto last_save_upload_check = last_keepalive - std::chrono::seconds(10);
+    auto last_save_fetch_check = last_keepalive - std::chrono::seconds(10);
+    std::string uploaded_save_key;
+    std::string fetched_save_sig;
+    std::wstring saved_games_dir;
+
+    while (!g_stop && !g_exiting && alive && !g_end_session) {
+        // Watchdog against half-open dead Render proxy sockets (we send t| every 1s; 9s of total silence = dead link).
+        if (Now() - g_last_rx.load() > 9.0) {
+            SetStatus("conexao silenciosa; reconectando...");
+            break;
+        }
         P2PTick(Now());
         std::string state;
         std::vector<std::string> commands;
@@ -719,7 +784,6 @@ void Session(HINTERNET session) {
         {
             std::lock_guard lock(g_mutex);
             commands.swap(g_commands);
-            // up to 4 in the room: 30 per second; up to 8: 20; more: 12 (with 16, each one receives 15 x 12 = 180 per second)
             const size_t others = g_peers.size();
             const auto interval = std::chrono::milliseconds(others <= 3 ? 30 : others <= 7 ? 48 : 80);
             if (g_local_dirty && now - last_state >= interval) {
@@ -728,7 +792,7 @@ void Session(HINTERNET session) {
                 last_state = now;
             }
         }
-        if (now - last_ping > std::chrono::seconds(1)) { // measures latency (the server echoes the "t")
+        if (now - last_ping > std::chrono::seconds(1)) {
             char ping[48];
             std::snprintf(ping, sizeof(ping), "t|%.4f", Now());
             if (!SendText(ws, ping)) break;
@@ -737,50 +801,89 @@ void Session(HINTERNET session) {
         bool sent = true;
         for (const std::string& c : commands) sent = sent && SendText(ws, c);
         if (!sent) break;
-        // Host's save: while we own the room the server keeps our newest save, and the launcher of whoever joins
-        // downloads it before their game loads, so everyone plays on the host's save. Sent again when it changes.
-        if (now - last_save_check > std::chrono::seconds(5)) {
-            last_save_check = now;
-            if (g_self && g_owner == g_self) {
-                if (saved_games.empty()) saved_games = savefiles::SavedGamesDir();
-                savefiles::SaveFile newest;
-                std::string data;
-                if (!saved_games.empty() && savefiles::Newest(saved_games, &newest)) {
-                    char key[96];
-                    std::snprintf(key, sizeof key, "|%08lX%08lX|%llu", newest.time.dwHighDateTime, newest.time.dwLowDateTime,
-                                  newest.size);
-                    std::string path;
-                    for (wchar_t c : newest.relative) path += c == L'\\' ? '/' : static_cast<char>(c);
-                    if (path + key != uploaded_save && savefiles::ReadAll(saved_games + L"\\" + newest.relative, &data)) {
-                        const std::string base64 = savefiles::Base64Encode(data);
-                        constexpr std::size_t kPiece = 48000;
-                        const std::size_t count = (base64.size() + kPiece - 1) / kPiece;
-                        for (std::size_t i = 0; i < count && sent; ++i)
+
+        const int self = g_self.load();
+        const int owner = g_owner.load();
+
+        // 1) OWNER: upload our real save immediately upon becoming owner (0 ms wait!), and re-upload on autosaves.
+        if (self != 0 && owner == self) {
+            // If we created/own this room and were not playing on another room's save, make sure real saves are active.
+            if (!g_join_role.load() && steam_save::IsVirtualHostSaveActive() &&
+                UpperAscii(steam_save::ActiveHostSaveRoom()) != room_upper) {
+                steam_save::ClearVirtualHostSave();
+            }
+            const bool need_immediate = uploaded_save_key.empty();
+            if (!steam_save::IsVirtualHostSaveActive() &&
+                (need_immediate || now - last_save_upload_check > std::chrono::seconds(4))) {
+                last_save_upload_check = now;
+                std::string path, key, data;
+                if (ReadLocalSaveForUpload(&saved_games_dir, &path, nullptr, &key) && key != uploaded_save_key &&
+                    ReadLocalSaveForUpload(&saved_games_dir, &path, &data, &key) && !data.empty()) {
+                    const std::string base64 = savefiles::Base64Encode(data);
+                    constexpr std::size_t kPiece = 48000;
+                    const std::size_t count = (base64.size() + kPiece - 1) / kPiece;
+                    if (count >= 1 && count <= 40) {
+                        for (std::size_t i = 0; i < count && sent; ++i) {
                             sent = SendText(ws, "S|" + std::to_string(i) + "|" + std::to_string(count) + "|" + path + "|" +
                                                     base64.substr(i * kPiece, kPiece));
+                        }
                         if (!sent) break;
-                        uploaded_save = path + key;
+                        uploaded_save_key = key;
+                        SendText(ws, "s|!~s|1"); // notify joiners immediately that /save is ready
                     }
                 }
-            } else {
-                uploaded_save.clear();
+            }
+            if (!uploaded_save_key.empty() && g_new_peer_joined.exchange(false)) {
+                SendText(ws, "s|!~s|1");
+            }
+        } else {
+            uploaded_save_key.clear();
+        }
+
+        // 2) JOINER: fetch the host's save in the background if we don't have it yet (or when the host signals !~s).
+        if (g_use_host_save.load() && self != 0 && owner != 0 && owner != self) {
+            const bool host_signaled = g_host_save_ready_signal.exchange(false);
+            const bool missing_for_room = UpperAscii(steam_save::ActiveHostSaveRoom()) != room_upper;
+            if ((missing_for_room && now - last_save_fetch_check > std::chrono::milliseconds(1800)) ||
+                (host_signaled && missing_for_room)) {
+                last_save_fetch_check = now;
+                std::string rel, data;
+                const int code = savefiles::FetchHostSaveHttp(Widen(g_raw_url), Widen(room_upper), Widen(g_password), &rel, &data,
+                                                              nullptr, 10000);
+                if (code == 200 && !data.empty()) {
+                    const std::string sig = rel + "|" + std::to_string(data.size());
+                    steam_save::SetVirtualHostSave(room_upper, rel, data);
+                    if (!g_saves_dir.empty()) savefiles::WritePendingHostSave(g_saves_dir, room_upper, rel, data);
+                    if (sig != fetched_save_sig) {
+                        fetched_save_sig = sig;
+                        LocalNotice("Host's save loaded in Slot 1! (If already in a level: Quit to Title Screen -> Continue)");
+                    }
+                }
             }
         }
-        // direct to whoever has a P2P path; through the server only if someone is still missing
+
         if (!state.empty() && SendStateDirect(state)) {
             if (!SendText(ws, "s|" + state)) break;
             last_keepalive = now;
         } else if (now - last_keepalive > std::chrono::seconds(5)) {
-            if (!SendText(ws, "k")) break; // outside the game (menus) or all direct: only keep the connection alive
+            if (!SendText(ws, "k")) break;
             last_keepalive = now;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(33)); // ~30 states per second
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
     }
-    SendText(ws, "q"); // leaving: the server removes us from the room at once (the connection close does not get through the proxy)
+
+    if (!g_exiting) SendText(ws, "q");
     g_in_session = false;
-    WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-    WinHttpCloseHandle(ws); // unblocks Receive
-    receiver.join();
+    {
+        std::lock_guard<std::mutex> hlock(g_handle_mutex);
+        g_active_ws = nullptr;
+    }
+    if (!g_exiting) WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+    WinHttpCloseHandle(ws);
+    if (receiver.joinable()) {
+        if (g_exiting) receiver.detach();
+        else receiver.join();
+    }
     WinHttpCloseHandle(connect);
     g_self = 0;
     g_owner = 0;
@@ -790,7 +893,7 @@ void Session(HINTERNET session) {
         g_links.clear();
         g_commands.clear();
     }
-    if (!g_stop) SetStatus("conexao caiu; tentando de novo");
+    if (!g_stop && !g_exiting) SetStatus("conexao caiu; tentando de novo");
 }
 
 bool IsPrivateEndpoint() {
@@ -806,12 +909,12 @@ bool IsPrivateEndpoint() {
 
 void Run() {
     const DWORD access_type = IsPrivateEndpoint() ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET session = WinHttpOpen(L"LegoMarvelSuperHeroesPC-MP/1", access_type, WINHTTP_NO_PROXY_NAME,
+    HINTERNET session = WinHttpOpen(L"LegoMarvelSuperHeroesPC-MP/2", access_type, WINHTTP_NO_PROXY_NAME,
                                     WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
         const DWORD fallback = access_type == WINHTTP_ACCESS_TYPE_NO_PROXY ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                                                                            : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY;
-        session = WinHttpOpen(L"LegoMarvelSuperHeroesPC-MP/1", fallback, WINHTTP_NO_PROXY_NAME,
+        session = WinHttpOpen(L"LegoMarvelSuperHeroesPC-MP/2", fallback, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (!session) {
@@ -819,45 +922,82 @@ void Run() {
         return;
     }
     P2POpen();
-    // the free server may be "asleep": the first connection takes up to ~1 minute
     WinHttpSetTimeouts(session, 15000, 60000, 15000, 0);
-    int wait_ms = 2000;
-    while (!g_stop) {
+    int wait_ms = 1500;
+    while (!g_stop && !g_exiting) {
         SetStatus("conectando em " + Narrow(g_url.host) + "...");
         const auto started = std::chrono::steady_clock::now();
         Session(session);
+        if (g_stop || g_exiting) break;
         {
             std::lock_guard lock(g_mutex);
-            if (!g_refused.empty()) break; // wrong password, kicked...: retrying does not help
+            if (!g_refused.empty()) break;
         }
-        if (std::chrono::steady_clock::now() - started > std::chrono::seconds(30)) wait_ms = 2000;
-        for (int waited = 0; waited < wait_ms && !g_stop; waited += 100) {
+        if (std::chrono::steady_clock::now() - started > std::chrono::seconds(20)) wait_ms = 1500;
+        for (int waited = 0; waited < wait_ms && !g_stop && !g_exiting; waited += 100) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        wait_ms = std::min(wait_ms * 2, 30000);
+        wait_ms = std::min(wait_ms * 2, 15000);
     }
     P2PClose();
     WinHttpCloseHandle(session);
     g_in_session = false;
-    g_started = false;
+}
+
+void AbortActiveWinHttp() {
+    std::lock_guard<std::mutex> hlock(g_handle_mutex);
+    if (g_active_request) {
+        WinHttpCloseHandle(g_active_request);
+        g_active_request = nullptr;
+    }
+    if (g_active_ws) {
+        WinHttpCloseHandle(g_active_ws);
+        g_active_ws = nullptr;
+    }
 }
 
 } // namespace
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_epoch).count(); }
 
+void ConfigureSaveSync(bool use_host_save, bool join_role, const std::wstring& saves_dir) {
+    g_use_host_save = use_host_save;
+    g_join_role = join_role;
+    g_saves_dir = saves_dir;
+}
+
 bool Start(const std::string& url, const std::string& room, const std::string& name, const std::string& password) {
-    if (g_started) {
-        Stop();
+    std::lock_guard<std::mutex> life_lock(g_lifecycle_mutex);
+    g_stop = true;
+    AbortActiveWinHttp();
+    if (g_net_thread.joinable()) {
+        if (g_net_thread.get_id() == std::this_thread::get_id()) g_net_thread.detach();
+        else g_net_thread.join();
     }
-    if (!ParseUrl(url, &g_url) || room.empty()) {
+
+    Url parsed;
+    if (!ParseUrl(url, &parsed) || room.empty()) {
         return false;
     }
-    g_room = Clean(room, 32);
+    g_raw_url = url;
+    g_url = parsed;
+    g_room = UpperAscii(Clean(room, 32));
     g_name = Clean(name.empty() ? std::string("Jogador") : name, 24);
     g_password = Clean(password, 64);
+
+    // Activate any pre-fetched host save for this room immediately, or clear stale virtual save from a different room.
+    if (g_use_host_save.load() && g_join_role.load() && !g_saves_dir.empty()) {
+        std::string pending_rel, pending_data;
+        if (savefiles::ReadPendingHostSave(g_saves_dir, g_room, &pending_rel, &pending_data) && !pending_data.empty()) {
+            steam_save::SetVirtualHostSave(g_room, pending_rel, pending_data);
+        } else if (UpperAscii(steam_save::ActiveHostSaveRoom()) != g_room) {
+            steam_save::ClearVirtualHostSave();
+        }
+    } else if (!g_use_host_save.load() || !g_join_role.load()) {
+        steam_save::ClearVirtualHostSave();
+    }
+
     g_stop = false;
-    g_started = true;
     g_self = 0;
     g_owner = 0;
     g_rtt_ms = 0;
@@ -870,23 +1010,36 @@ bool Start(const std::string& url, const std::string& room, const std::string& n
         g_left.clear();
         g_pings.clear();
     }
-    std::thread(Run).detach();
+    g_net_thread = std::thread(Run);
     static bool atexit_set = false;
     if (!atexit_set) {
-        std::atexit([] {
-            Stop(); // closing the game: tell the server (otherwise the others only see us leave 12 s later)
-            // When the process exits Windows has already killed the threads: the global std::thread, still "joinable", would
-            // abort the game in its destructor. Detach it first.
-            if (g_udp_thread.joinable()) g_udp_thread.detach();
-        });
+        std::atexit([] { ShutdownForExit(); });
         atexit_set = true;
     }
     return true;
 }
 
 void Stop() {
+    std::lock_guard<std::mutex> life_lock(g_lifecycle_mutex);
     g_stop = true;
-    for (int i = 0; i < 25 && (g_in_session || g_started); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the "q"
+    AbortActiveWinHttp();
+    if (g_net_thread.joinable()) {
+        if (g_exiting || g_net_thread.get_id() == std::this_thread::get_id()) g_net_thread.detach();
+        else g_net_thread.join();
+    }
+}
+
+void ShutdownForExit() {
+    g_exiting = true;
+    g_stop = true;
+    g_udp_run = false;
+    AbortActiveWinHttp();
+    if (g_udp != INVALID_SOCKET) {
+        closesocket(g_udp);
+        g_udp = INVALID_SOCKET;
+    }
+    if (g_udp_thread.joinable()) g_udp_thread.detach();
+    if (g_net_thread.joinable()) g_net_thread.detach();
 }
 
 void SetLocalState(const std::string& state) {
@@ -910,7 +1063,6 @@ std::vector<Peer> Peers() {
 }
 
 int SelfId() { return g_self; }
-
 int RttMs() { return g_rtt_ms; }
 
 std::string StatusText() {
@@ -993,7 +1145,7 @@ NetInfo GetNetInfo() {
     if (a && b) {
         info.nat = g_stun_seen[0] == g_stun_seen[1] ? Nat::kOpen : Nat::kSymmetric;
     } else if (a || b) {
-        info.nat = waited > 10.0 ? Nat::kOpen : Nat::kTesting; // only one server answered: the mapping exists
+        info.nat = waited > 10.0 ? Nat::kOpen : Nat::kTesting;
     } else {
         info.nat = waited > 10.0 ? Nat::kBlocked : Nat::kTesting;
     }
@@ -1045,7 +1197,7 @@ PingResult LastPing(int id) {
     r.valid = true;
     auto link = g_links.find(id);
     if (g_p2p_on && link != g_links.end() && link->second.direct) r.direct_ms = link->second.rtt_ms;
-    if (r.pending && Now() - r.started > 4.0) r.pending = false; // no reply (old version or dropped)
+    if (r.pending && Now() - r.started > 4.0) r.pending = false;
     return r;
 }
 
@@ -1062,12 +1214,10 @@ double LatencySeconds(int peer, int their_server_rtt_ms) {
         auto it = g_links.find(peer);
         if (g_p2p_on && it != g_links.end() && it->second.direct && it->second.rtt_ms > 0 &&
             Now() - it->second.last_state_rx < 1.5) {
-            return it->second.rtt_ms * 0.5e-3; // direct: half of our round trip with them
+            return it->second.rtt_ms * 0.5e-3;
         }
     }
-    return (g_rtt_ms.load() + their_server_rtt_ms) * 0.5e-3; // through the server: our half + theirs
+    return (g_rtt_ms.load() + their_server_rtt_ms) * 0.5e-3;
 }
 
 } // namespace runtime::mp_net
-
-

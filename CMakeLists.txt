@@ -15,11 +15,13 @@ add_library(marvel_mp_core STATIC
   src/runtime/multiplayer.cpp
   src/runtime/marvel_adapter.cpp
   src/runtime/frame_hook.cpp
+  src/runtime/overlay.cpp
+  src/runtime/steam_save_hook.cpp
 )
 target_include_directories(marvel_mp_core PUBLIC src)
 target_compile_features(marvel_mp_core PUBLIC cxx_std_17)
 target_compile_definitions(marvel_mp_core PRIVATE NOMINMAX)
-target_link_libraries(marvel_mp_core PUBLIC ws2_32 winhttp iphlpapi advapi32 d3d9)
+target_link_libraries(marvel_mp_core PUBLIC ws2_32 winhttp iphlpapi advapi32 d3d9 user32 dxguid)
 
 if(MSVC)
   target_compile_options(marvel_mp_core PRIVATE /W4 /permissive- /EHsc)
@@ -34,7 +36,7 @@ set_target_properties(marvel_mp PROPERTIES PREFIX "" OUTPUT_NAME "marvel_mp")
 
 add_executable(marvel_mp_launcher WIN32 src/launcher/launcher.cpp)
 target_compile_features(marvel_mp_launcher PRIVATE cxx_std_17)
-target_link_libraries(marvel_mp_launcher PRIVATE shell32 user32)
+target_link_libraries(marvel_mp_launcher PRIVATE shell32 user32 comctl32 gdi32 winhttp advapi32)
 if(MSVC)
   target_compile_options(marvel_mp PRIVATE /W4 /permissive- /EHsc)
   target_compile_options(marvel_mp_launcher PRIVATE /W4 /permissive- /EHsc)

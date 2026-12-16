@@ -7,6 +7,7 @@
 #include "runtime/overlay.h"
 #include "runtime/mp_net.h"
 #include "runtime/multiplayer.h"
+#include "runtime/steam_save_hook.h"
 
 #include <atomic>
 #include <cstdint>
@@ -606,9 +607,10 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     } else {
         line("Connecting to the server... (the free server can take up to 1 minute to wake up)", 0xFFFFD060);
     }
-    std::snprintf(buf, sizeof(buf), "Room code: %s   %s   %s", mp_net::RoomCode().c_str(),
+    std::snprintf(buf, sizeof(buf), "Room code: %s   %s   %s   %s", mp_net::RoomCode().c_str(),
                   mp_net::RoomPassword().empty() ? "(no password)" : "(password)",
-                  mp_net::RoomLocked() ? "[LOCKED]" : "");
+                  mp_net::RoomLocked() ? "[LOCKED]" : "",
+                  steam_save::IsVirtualHostSaveActive() ? "[Host Save: ON in Slot 1]" : "[Own Save]");
     line(buf, 0xFFFFE14D);
     std::snprintf(buf, sizeof(buf), "P2P: %s  |  NAT: %s  |  direct %d/%d", info.p2p_on ? "on" : "off",
                   NatText(info.nat), info.direct, info.peers);
@@ -950,9 +952,9 @@ int PatchTempDevices() {
     return patched;
 }
 DWORD WINAPI TempDevicesThread(void*) {
-    for (int i = 0; i < 60; ++i) {
+    for (int i = 0; i < 60 && !g_dead.load(); ++i) {
         if (PatchTempDevices() > 0) return 0;
-        Sleep(3000);
+        for (int s = 0; s < 30 && !g_dead.load(); ++s) Sleep(100);
     }
     return 0;
 }
