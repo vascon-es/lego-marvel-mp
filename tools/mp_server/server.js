@@ -1,12 +1,14 @@
 // Room server for the LEGO Marvel Super Heroes PC online multiplayer.
 // Plain Node.js (no dependencies): `node server.js` (port = PORT or 8081). Runs on Render as a "Web Service".
 // It only forwards messages: each game sends its player's state and receives the others' in the same room.
-//   client -> server: j|room|name|version|password   s|state   k (keep alive)   t|time (ping)   q (leaving)
+//   client -> server: j|room|name|version|password[|h or j]   s|state   k (keep alive)   t|time (ping)   q (leaving)
+//                     (h = created the room: if a guest got in first, the room is handed to them)
 //                     L|1 or L|0 (owner: lock/unlock)   x|id (owner: kick)
 //                     S|index|count|path|base64 (owner: their save file, in pieces; kept while they own the room)
 //   HTTP GET /save?room=CODE (header x-room-pass if the room has one): "path\nbase64" of the owner's save, or 404.
 //   The launcher of whoever joins downloads it before the game loads, so everyone plays on the host's save.
 //   server -> client: w|id   p|id|name   l|id   s|id|state   o|id (owner)   L|0/1 (locked)   e|code|text
+//                     h|time (the owner's save changed: fetch GET /save again; old clients ignore it)
 // Rooms: nobody lists rooms; whoever knows the code (and the password, if the creator set one) gets in. The first
 // one in is the owner; if they leave, the oldest becomes owner. Kicked players cannot rejoin (by IP) while it exists.
 // Against code/password guessing: join and error limits per IP.
@@ -93,7 +95,8 @@ function leave(client) {
     } else if (room.owner === client.id || !room.clients.has(room.owner)) {
       const remaining = [...room.clients.keys()];
       if (remaining.length > 0) {
-        setOwner(room, Math.min(...remaining)); // the oldest becomes owner
+        const hosts = remaining.filter((id) => room.clients.get(id).host);
+        setOwner(room, Math.min(...(hosts.length ? hosts : remaining))); // the oldest (a host first) becomes owner
       }
     }
   }
@@ -104,7 +107,7 @@ function leave(client) {
 }
 
 function join(client, text) {
-  const [, roomName, name, version, pass = ''] = text.split('|');
+  const [, roomName, name, version, pass = '', role = ''] = text.split('|');
   if (!PROTOCOLS.has(Number(version))) { refuse(client, 'versao', 'versao diferente do servidor', false); return; }
   const info = ipInfo(client.ip);
   if (info.blockedUntil > Date.now()) { refuse(client, 'limite', 'muitas tentativas; espere 10 minutos', false); return; }
@@ -126,11 +129,16 @@ function join(client, text) {
   client.room = key;
   client.id = room.next++;
   client.name = clean(name, 24) || 'Jogador';
+  client.host = role === 'h';
   send(client, 'w|' + client.id);
   for (const other of room.clients.values()) send(client, 'p|' + other.id + '|' + other.name);
   room.clients.set(client.id, client);
   broadcast(room, client, 'p|' + client.id + '|' + client.name);
-  if (!room.owner || !room.clients.has(room.owner) || room.clients.size === 1) {
+  const owner = room.clients.get(room.owner);
+  if (!room.owner || !owner || room.clients.size === 1) {
+    setOwner(room, client.id);
+  } else if (client.host && !owner.host) {
+    // the one who created the room arrives after a guest who got in first: the room (and its save) is theirs
     setOwner(room, client.id);
   } else {
     send(client, 'o|' + room.owner);
@@ -177,6 +185,7 @@ function onMessage(client, text) {
       client.upload = null;
       if (base64.length > 2 * 1024 * 1024) return;
       room.save = { path, base64, at: Date.now() };
+      broadcast(room, client, 'h|' + room.save.at); // the others fetch it now (instead of waiting to poll)
       console.log(new Date().toISOString(), 'save do dono recebido', Math.round(base64.length * 3 / 4 / 1024), 'KB');
     }
   } else if (kind === 'x' && room.owner === client.id) {

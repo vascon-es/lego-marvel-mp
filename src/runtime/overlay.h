@@ -19,6 +19,7 @@ bool Install(std::string* error);
 void SetLog(LogFn fn);
 void Shutdown();      // DLL unloading (game closing): gives the window back and ignores calls
 bool ShuttingDown();
+unsigned RenderedFrames(); // frames drawn so far (counted in the Direct3D hook)
 void Stage(const char* stage);   // marks the stage (shows up in the log if the game aborts)
 const char* LastStage();
 bool Installed();

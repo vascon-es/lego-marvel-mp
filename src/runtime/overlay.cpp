@@ -563,6 +563,18 @@ void DrawChatNotice(IDirect3DDevice9* device, int height) {
     }
 }
 
+// Host's save arrived with the game already running: it is only opened from the title screen. Shown until the game
+// reads it (steam_save clears the flag on the FileRead of the save).
+constexpr wchar_t kHostSaveBanner[] =
+    L"Save do Host recebido! Volte ao Menu Principal -> Continuar Jogo (Slot 1) para entrar no mundo do Host";
+void DrawHostSaveBanner(IDirect3DDevice9* device, int width) {
+    if (!steam_save::HostSaveBannerPending()) return;
+    const int w = TextWidth(g_font, kHostSaveBanner) + 32;
+    const int x = std::max(8, (width - w) / 2), y = 64;
+    Box(device, static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), 38, 0xE0B01C24);
+    Text(g_font, kHostSaveBanner, x + 16, y + 8, 0xFFFFFFFF);
+}
+
 void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     Ui ui;
     {
@@ -610,8 +622,10 @@ void DrawMenu(IDirect3DDevice9* device, int width, int height) {
     std::snprintf(buf, sizeof(buf), "Room code: %s   %s   %s   %s", mp_net::RoomCode().c_str(),
                   mp_net::RoomPassword().empty() ? "(no password)" : "(password)",
                   mp_net::RoomLocked() ? "[LOCKED]" : "",
-                  steam_save::IsVirtualHostSaveActive() ? "[Host Save: ON in Slot 1]" : "[Own Save]");
+                  steam_save::IsVirtualHostSaveActive() ? "[Save: host's, Slot 1]" : "[Save: your own]");
     line(buf, 0xFFFFE14D);
+    if (steam_save::HostSaveBannerPending())
+        line("Save do Host recebido! Volte ao Menu Principal -> Continuar Jogo (Slot 1) para entrar no mundo do Host", 0xFFFF9090);
     std::snprintf(buf, sizeof(buf), "P2P: %s  |  NAT: %s  |  direct %d/%d", info.p2p_on ? "on" : "off",
                   NatText(info.nat), info.direct, info.peers);
     line(buf);
@@ -740,6 +754,8 @@ void FrameImpl(IDirect3DDevice9* device, HWND hint) {
         DrawTags(device, w, h);
         SetupStates(device);
         DrawChatNotice(device, h);
+        SetupStates(device);
+        DrawHostSaveBanner(device, w);
         SetupStates(device);
         DrawMenu(device, w, h);
         device->EndScene();
@@ -952,9 +968,9 @@ int PatchTempDevices() {
     return patched;
 }
 DWORD WINAPI TempDevicesThread(void*) {
-    for (int i = 0; i < 60 && !g_dead.load(); ++i) {
+    for (int i = 0; i < 60 && !g_dead; ++i) {
         if (PatchTempDevices() > 0) return 0;
-        for (int s = 0; s < 30 && !g_dead.load(); ++s) Sleep(100);
+        for (int wait = 0; wait < 30 && !g_dead; ++wait) Sleep(100); // 3 s, but the game closing ends it at once
     }
     return 0;
 }
@@ -989,6 +1005,7 @@ void Shutdown() {
     if (g_window && g_old_proc) SetWindowLongPtrW(g_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_old_proc));
 }
 bool ShuttingDown() { return g_dead; }
+unsigned RenderedFrames() { return *static_cast<volatile unsigned*>(&g_frames); }
 void Stage(const char* stage) { SetStage(stage); }
 const char* LastStage() { return g_stage; }
 void SetApplyCallback(ApplyFn fn) { g_apply = fn; }

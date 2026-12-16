@@ -2,7 +2,8 @@
 # Joins the room, reads the position of the first real player and walks their path MP_DELAY seconds behind.
 #   python tools/mp_server/bot.py [character]
 # Variables: MP_SERVER (default: the public Render server), MP_ROOM (default MARVEL), MP_RADIUS (default 0.06 position units, ~1.3 m),
-# MP_NAME (default Bot1), MP_LEVEL (default: the real player's level).
+# MP_NAME (default Bot1), MP_LEVEL (default: the real player's level),
+# MP_SAVE (a save file: while this bot owns the room it uploads it like a real host, to test "play on the host's save").
 import base64, math, os, socket, ssl, struct, sys, threading, time
 from urllib.parse import urlparse
 
@@ -14,6 +15,8 @@ character = sys.argv[1] if len(sys.argv) > 1 else '-'
 VEL_PER_UNIT = 22.0
 radius = float(os.environ.get('MP_RADIUS', '0.06'))
 forced_level = os.environ.get('MP_LEVEL', '')
+save_file = os.environ.get('MP_SAVE', '')
+role = os.environ.get('MP_ROLE', 'h' if save_file else 'j')  # MP_ROLE: h (host) or j (guest)
 
 
 class WebSocket:
@@ -83,6 +86,18 @@ class WebSocket:
 center = None
 names = {}
 ws = None
+me = {'id': None, 'owner': None}
+
+
+def upload_save(conn):
+    # Same as the mod's host: "S|index|count|slotN/file|base64" in pieces; the server keeps it while we own the room.
+    data = base64.b64encode(open(save_file, 'rb').read()).decode()
+    path = 'slot1/game1.legomarvelsuperheroessavegamedata'  # the name the game gives its save file
+    piece = 48000
+    count = (len(data) + piece - 1) // piece
+    for i in range(count):
+        conn.send(f'S|{i}|{count}|{path}|{data[i * piece:(i + 1) * piece]}')
+    print(name, 'uploaded host save', path, len(data) * 3 // 4, 'bytes', flush=True)
 
 
 def reader(conn):
@@ -91,7 +106,12 @@ def reader(conn):
         while True:
             text = conn.recv()
             if text.startswith('w|'):
+                me['id'] = text[2:]
                 print(name, 'joined room', room, 'id', text[2:], flush=True)
+            elif text.startswith('o|'):
+                me['owner'] = text[2:]
+                if save_file and me['owner'] == me['id']:
+                    upload_save(conn)
             elif text.startswith('e|'):
                 print(name, 'refused:', text, flush=True)
             elif text.startswith('p|'):
@@ -114,7 +134,7 @@ def reader(conn):
 def connect():
     global ws
     ws = WebSocket(server)
-    ws.send(f'j|{room}|{name}|3|')
+    ws.send(f'j|{room}|{name}|3||{role}')  # role h = the room's host (servers that know it hand the room over)
     threading.Thread(target=reader, args=(ws,), daemon=True).start()
 
 

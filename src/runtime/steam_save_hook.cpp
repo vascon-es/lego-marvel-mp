@@ -53,6 +53,7 @@ constexpr int kVtableSlots = 64;
 SteamRemoteStorageFn g_orig_get_storage = nullptr;
 void* volatile g_real_storage = nullptr;
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_install_logged{false};
 
 struct VirtualFile {
     std::string data;
@@ -67,6 +68,9 @@ struct EnumEntry {
 std::mutex g_mutex;
 LogFn g_log;
 bool g_virtual_active = false;
+bool g_virtual_read = false;   // the game read the host's save file since it was last set
+bool g_virtual_in_use = false; // the game read a host's save in this process (it may be playing on it)
+bool g_banner = false;         // arrived while the game was running: show "go back to the title screen" until read
 std::string g_virtual_room;
 std::map<std::string, VirtualFile> g_virtual_files; // full cloud path ("savedgames/slot1/...") -> content
 std::vector<EnumEntry> g_enum_snapshot;
@@ -85,6 +89,21 @@ void LogMsg(const std::string& msg) {
         fn = g_log;
     }
     if (fn) fn(msg);
+}
+
+// What the game did with its saves, logged once per kind and file (the log shows when it reads them and from where).
+std::set<std::string> g_logged; // under g_log_once_mutex
+std::mutex g_log_once_mutex;
+void LogOnce(const std::string& key, const std::string& msg) {
+    {
+        std::lock_guard<std::mutex> lock(g_log_once_mutex);
+        if (g_logged.size() > 200 || !g_logged.insert(key).second) return;
+    }
+    LogMsg(msg);
+}
+void ResetLogOnce() {
+    std::lock_guard<std::mutex> lock(g_log_once_mutex);
+    g_logged.clear();
 }
 
 std::string NormalizeCloudPath(const char* raw) {
@@ -133,6 +152,7 @@ bool __fastcall HookFileWrite(void*, void*, const char* pchFile, const void* pvD
     void* real = g_real_storage;
     if (!real) return false;
     const std::string norm = NormalizeCloudPath(pchFile);
+    bool wrote_virtual = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_virtual_active && IsSavedGamesPath(norm)) {
@@ -140,8 +160,13 @@ bool __fastcall HookFileWrite(void*, void*, const char* pchFile, const void* pvD
             VirtualFile& vf = g_virtual_files[norm];
             vf.data.assign(static_cast<const char*>(pvData), static_cast<std::size_t>(cubData));
             vf.timestamp = static_cast<std::int64_t>(std::time(nullptr));
-            return true;
+            g_enum_snapshot.clear();
+            wrote_virtual = true;
         }
+    }
+    if (wrote_virtual) {
+        LogOnce("w:" + norm, "Jogo salvou " + norm + " no save do host (fica na memória; seu save real não muda).");
+        return true;
     }
     const bool ok = RealMethod<FileWriteFn>(real, kIdxFileWrite)(real, pchFile, pvData, cubData);
     if (ok && pvData && cubData > 0 && cubData < 8 * 1024 * 1024 && IsSaveDataFile(norm)) {
@@ -157,18 +182,34 @@ std::int32_t __fastcall HookFileRead(void*, void*, const char* pchFile, void* pv
     void* real = g_real_storage;
     if (!real) return 0;
     const std::string norm = NormalizeCloudPath(pchFile);
+    bool read_virtual = false;
+    std::int32_t got = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_virtual_active && IsSavedGamesPath(norm)) {
             if (!pvData || cubDataToRead <= 0) return 0;
             const auto it = g_virtual_files.find(norm);
-            if (it == g_virtual_files.end()) return 0;
-            const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(cubDataToRead), it->second.data.size());
-            if (n > 0) std::memcpy(pvData, it->second.data.data(), n);
-            return static_cast<std::int32_t>(n);
+            std::size_t n = 0;
+            if (it != g_virtual_files.end()) {
+                n = std::min<std::size_t>(static_cast<std::size_t>(cubDataToRead), it->second.data.size());
+                if (n > 0) std::memcpy(pvData, it->second.data.data(), n);
+            }
+            read_virtual = true;
+            got = static_cast<std::int32_t>(n);
+            if (n > 0 && IsSaveDataFile(norm)) {
+                g_virtual_read = true;
+                g_virtual_in_use = true;
+                g_banner = false;
+            }
         }
     }
-    return RealMethod<FileReadFn>(real, kIdxFileRead)(real, pchFile, pvData, cubDataToRead);
+    if (read_virtual) {
+        LogOnce("r:" + norm, "Jogo leu " + norm + " do SAVE DO HOST (" + std::to_string(got) + " bytes).");
+        return got;
+    }
+    got = RealMethod<FileReadFn>(real, kIdxFileRead)(real, pchFile, pvData, cubDataToRead);
+    if (IsSavedGamesPath(norm)) LogOnce("R:" + norm, "Jogo leu " + norm + " do seu próprio save (" + std::to_string(got) + " bytes).");
+    return got;
 }
 
 bool __fastcall HookFileDelete(void*, void*, const char* pchFile) {
@@ -245,14 +286,23 @@ void RebuildEnumSnapshotLocked(void* real) {
 std::int32_t __fastcall HookGetFileCount(void*, void*) {
     void* real = g_real_storage;
     if (!real) return 0;
+    std::int32_t count = 0;
+    bool virtual_list = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_virtual_active) {
             RebuildEnumSnapshotLocked(real);
-            return static_cast<std::int32_t>(g_enum_snapshot.size());
+            count = static_cast<std::int32_t>(g_enum_snapshot.size());
+            virtual_list = true;
         }
     }
-    return RealMethod<GetFileCountFn>(real, kIdxGetFileCount)(real);
+    if (virtual_list) {
+        LogOnce("c:v", "Jogo listou os saves: mostrando o save do host no Slot 1.");
+        return count;
+    }
+    count = RealMethod<GetFileCountFn>(real, kIdxGetFileCount)(real);
+    LogOnce("c:r", "Jogo listou os saves: " + std::to_string(count) + " arquivo(s) do seu próprio save.");
+    return count;
 }
 
 const char* __fastcall HookGetFileNameAndSize(void*, void*, int iFile, std::int32_t* pnFileSizeInBytes) {
@@ -328,12 +378,18 @@ bool PatchIatSlot(IMAGE_THUNK_DATA32* slot, void* replacement) {
 
 } // namespace
 
-bool Install(LogFn log) {
+bool Install(LogFn log_fn) {
+    const bool log = static_cast<bool>(log_fn);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (log) g_log = std::move(log);
+        if (log) g_log = std::move(log_fn);
     }
-    if (g_installed.load()) return true;
+    if (g_installed.load()) {
+        if (log && !g_install_logged.exchange(true))
+            LogMsg(g_orig_get_storage ? "Gancho do save da Steam ativo (o save do host fica só na memória)."
+                                      : "Gancho do save da Steam já estava ativo.");
+        return true;
+    }
 
     auto* base = reinterpret_cast<std::uint8_t*>(GetModuleHandleW(nullptr));
     if (!base) return false;
@@ -363,7 +419,10 @@ bool Install(LogFn log) {
         if (target_slot) break;
     }
 
-    if (!target_slot) return false;
+    if (!target_slot) {
+        LogMsg("Gancho do save da Steam NÃO instalado: SteamRemoteStorage não encontrado nas importações.");
+        return false;
+    }
     const auto current = reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_slot->u1.Function));
     if (current == reinterpret_cast<void*>(&HookSteamRemoteStorage)) {
         g_installed = true;
@@ -375,21 +434,18 @@ bool Install(LogFn log) {
         return false;
     }
     g_installed = true;
-    LogMsg("Hook SteamRemoteStorage ativo (save virtual do host sem alterar seus saves reais).");
+    if (log) {
+        g_install_logged = true;
+        LogMsg("Gancho do save da Steam ativo (o save do host fica só na memória).");
+    }
     return true;
 }
 
-void SetVirtualHostSave(const std::string& room, const std::string& relative_path, const std::string& data) {
+void SetVirtualHostSave(const std::string& room, const std::string& relative_path, const std::string& data, bool announce) {
     if (data.empty()) return;
-    // Always present the host's save in Slot 1 so "Continue" and "Load Game -> Slot 1" immediately open it,
-    // regardless of which slot the host or joiner used previously.
-    std::string filename = "game1.legomarvelsuperheroessavegamedata";
-    const std::string norm_rel = NormalizeCloudPath(relative_path.c_str());
-    const std::size_t slash = norm_rel.find_last_of('/');
-    if (slash != std::string::npos && slash + 1 < norm_rel.size()) {
-        const std::string candidate = norm_rel.substr(slash + 1);
-        if (candidate.find(".legomarvelsuperheroessavegamedata") != std::string::npos) filename = candidate;
-    }
+    // Always Slot 1 under the name the game uses for its save file, whatever slot the host played in, so
+    // "Continue" and "Load Game -> Slot 1" open it. (relative_path is only shown in the log.)
+    const std::string filename = "game1.legomarvelsuperheroessavegamedata";
     const std::string target_path = "savedgames/slot1/" + filename;
     const std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
 
@@ -400,9 +456,13 @@ void SetVirtualHostSave(const std::string& room, const std::string& relative_pat
         g_enum_snapshot.clear();
         g_virtual_room = room;
         g_virtual_active = true;
+        g_virtual_read = false;
+        g_banner = announce;
     }
+    ResetLogOnce();
     LogMsg("Save do host ativado na memória para a sala " + room + " (" + std::to_string(data.size() / 1024) +
-           " KB em " + target_path + "). Seus saves reais permanecem intactos.");
+           " KB, enviado como " + relative_path + ", aparece como " + target_path +
+           "). Seus saves reais não são alterados.");
 }
 
 void ClearVirtualHostSave() {
@@ -411,11 +471,43 @@ void ClearVirtualHostSave() {
         std::lock_guard<std::mutex> lock(g_mutex);
         was_active = g_virtual_active;
         g_virtual_active = false;
+        g_virtual_read = false;
+        g_banner = false;
         g_virtual_room.clear();
         g_virtual_files.clear();
         g_enum_snapshot.clear();
     }
-    if (was_active) LogMsg("Save virtual do host desativado; seus saves reais voltaram a ficar ativos.");
+    if (was_active) {
+        ResetLogOnce();
+        LogMsg("Save do host desligado; o jogo volta a usar o seu próprio save.");
+    }
+}
+
+bool GetVirtualSave(std::string* out_relative, std::string* out_data) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_virtual_active) return false;
+    for (const auto& [path, vf] : g_virtual_files) {
+        if (!IsSaveDataFile(path) || vf.data.empty()) continue;
+        if (out_relative) *out_relative = path.substr(sizeof("savedgames/") - 1);
+        if (out_data) *out_data = vf.data;
+        return true;
+    }
+    return false;
+}
+
+bool VirtualSaveInUse() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_virtual_active && g_virtual_in_use;
+}
+
+bool VirtualSaveReadSinceSet() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_virtual_active && g_virtual_read;
+}
+
+bool HostSaveBannerPending() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_virtual_active && g_banner;
 }
 
 bool IsVirtualHostSaveActive() {

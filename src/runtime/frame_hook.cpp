@@ -3,7 +3,6 @@
 #include <d3d9.h>
 
 #include "runtime/frame_hook.h"
-#include "runtime/overlay.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,30 +24,38 @@ EndSceneFn g_end_scene = nullptr;
 ChainPresentFn g_chain_present = nullptr;
 void (*volatile g_callback)() = nullptr;
 std::atomic<bool> g_installed{false};
-LONGLONG g_last_qpc = 0;
-LONGLONG g_min_qpc_delta = 0;
 std::atomic<bool> g_busy{false};
+unsigned (*volatile g_frame_counter)() = nullptr; // frames the game has drawn (overlay), if known
 
-// High-resolution frame throttle (~2.5 ms minimum interval, up to 400 FPS) instead of coarse 15.6 ms GetTickCount64(),
-// which previously skipped 2 out of 3 frames at 144-200 FPS and caused puppet micro-stutter.
+// The character stage (0x798DD0) runs several times per drawn frame (sub-stages). The callback runs at most once
+// per drawn frame (when the overlay's frame counter is moving) and never sooner than 4 ms after the previous run,
+// timed with QueryPerformanceCounter (GetTickCount64 moves in ~16 ms steps: a 10 ms gate on it skipped frames).
+LARGE_INTEGER g_qpc_freq{};
+LONGLONG g_last_call = 0, g_counter_moved_at = 0;
+unsigned g_counter_seen = 0, g_counter_at_call = 0;
 void Frame() {
-    if (runtime::overlay::ShuttingDown()) return;
     auto callback = g_callback;
     if (!callback) return;
-
+    if (!g_qpc_freq.QuadPart) QueryPerformanceFrequency(&g_qpc_freq);
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
-    if (g_min_qpc_delta == 0) {
-        LARGE_INTEGER freq{};
-        QueryPerformanceFrequency(&freq);
-        g_min_qpc_delta = freq.QuadPart / 400; // 2.5 ms
-        if (g_min_qpc_delta < 1) g_min_qpc_delta = 1;
+    const LONGLONG min_gap = g_qpc_freq.QuadPart / 250; // 4 ms
+    if (now.QuadPart - g_last_call < min_gap) return;
+    unsigned frame = 0;
+    bool counter_alive = false;
+    if (auto counter = g_frame_counter) {
+        frame = counter();
+        if (frame != g_counter_seen) {
+            g_counter_seen = frame;
+            g_counter_moved_at = now.QuadPart;
+        }
+        counter_alive = now.QuadPart - g_counter_moved_at < g_qpc_freq.QuadPart / 2; // drew a frame in the last 0.5 s
+        if (counter_alive && frame == g_counter_at_call) return; // already ran for this drawn frame
     }
-    if (now.QuadPart - g_last_qpc < g_min_qpc_delta) return;
-
     bool expected = false;
     if (!g_busy.compare_exchange_strong(expected, true)) return;
-    g_last_qpc = now.QuadPart;
+    g_last_call = now.QuadPart;
+    g_counter_at_call = frame;
     callback();
     g_busy = false;
 }
@@ -81,6 +88,7 @@ bool Patch(void** vtable, int index, void* replacement, Fn* original) {
 }
 
 // --- Inline hook on the ApiCharacterManager update (VA 0x798DD0 in this build) ---
+// First instruction: cmp byte ptr ds:[abs32],0 (7 bytes, absolute address already relocated).
 constexpr std::uintptr_t kVaCharacterStage = 0x798DD0;
 std::uint8_t* g_trampoline = nullptr;
 void* g_resume = nullptr;
@@ -101,7 +109,7 @@ __declspec(naked) void StageStub() {
 bool InstallGameHook(std::string* error) {
     auto* target = reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) +
                                                    kVaCharacterStage - 0x400000);
-    const bool chained = target[0] == 0xE9;
+    const bool chained = target[0] == 0xE9; // another copy of the DLL already detoured this function
     if (!chained && (target[0] != 0x80 || target[1] != 0x3D || target[6] != 0x00)) {
         if (error) *error = "bytes inesperados em 0x798DD0";
         return false;
@@ -139,11 +147,13 @@ bool InstallGameHook(std::string* error) {
 bool Install(void (*callback)(), std::string* error) {
     g_callback = callback;
     if (g_installed.load()) return true;
+    // Preferred: the game's own update loop (runs even if the D3D9 Present is not found).
     if (InstallGameHook(error)) {
         g_installed = true;
         return true;
     }
 
+    // A temporary device in a hidden window just to find the d3d9.dll vtable.
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
     if (!d3d) {
         if (error) *error = "Direct3DCreate9 falhou";
@@ -192,5 +202,7 @@ bool Install(void (*callback)(), std::string* error) {
 }
 
 bool Installed() { return g_installed.load(); }
+
+void SetFrameCounter(unsigned (*counter)()) { g_frame_counter = counter; }
 
 } // namespace runtime::frame_hook
