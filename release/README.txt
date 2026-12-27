@@ -13,13 +13,16 @@ PLAYING ON THE HOST'S SAVE (automatic & safe)
 When you join someone's room (UseHostSave=1 in marvel_mp.ini, on by default):
 - The mod downloads the room owner's save and serves it in Slot 1 directly in memory through
   Steamworks (ISteamRemoteStorage), so "Continue" or "Load Game -> Slot 1" opens the host's save.
-- Your own real Steam Cloud saves on disk and in Steam Cloud are NEVER overwritten or modified,
-  even if the game autosaves while you play or closes unexpectedly.
+- While you play on the host's save, your own real saves on disk and in Steam Cloud are NEVER
+  overwritten or modified, even if the game autosaves or closes unexpectedly.
 - If the host's save arrives while you are already inside a level (you joined via F1 or the
   launcher, or the host connected after you), a red banner at the top of the screen tells you:
-  return to the Title Screen and click "Continue" (Slot 1) to load into the host's world.
+  return to the Title Screen and click "Continue" (Slot 1) to load into the host's world. Until
+  you do, you are still in your own world and it keeps saving to your own save.
 - Only the player who created the room (Role=host) sends their own save. If a guest gets into the
   room first, the room is handed to the host as soon as they connect.
+- Changing room with F1 joins that room as a guest (your own room stays yours). To create a new
+  room as its host, use "Create room" in the launcher.
 
 WHAT YOU GET
 Up to 16 players per room. The other players appear in your world as extra characters created by
