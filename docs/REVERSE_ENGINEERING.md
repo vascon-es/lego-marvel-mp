@@ -202,8 +202,8 @@ Static findings (dumpbin /disasm):
   Death = `DeathContext` (vtable 0x11E014C, factory 0x968580, type at `[0x14E3838]` = 44), entered as at
   0x4D0660: `ChangeState(44, &{7,0,0,1,attacker}, 1, -1)`. With a null block it threw.
   Game characters = list 0x1999970 with vtable 0x11E111C, minus P1/P2 and ghosts (`+0x25D` does not mark enemies).
-  Sent when health reaches 0 or death starts within 25 m of P1; the receiver knocks down the closest character with
-  the same base name (without `_N`), up to 6 m away. Validated: local kill sent; a bot event knocked down a
+  Sent when health reaches 0 or death starts within 25 m of P1 (70 m in story levels; 1 position unit = ~22 m); the
+  receiver knocks down the closest character with the same base name (without `_N`) within the same distance. Validated: local kill sent; a bot event knocked down a
   Goon_Sandman.
 
 ## Jump animation, combos and ground height

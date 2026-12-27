@@ -316,6 +316,23 @@ inline bool ReadPendingHostSave(const std::wstring& saves_dir, const std::string
     return true;
 }
 
+// UTF-8 percent-encoding for the room in the URL and for a password that does not fit in a plain HTTP header.
+inline std::string PercentEncode(const std::string& text) {
+    static const char hex[] = "0123456789ABCDEF";
+    std::string out;
+    for (const char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.') {
+            out += ch;
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+
 // GET <server>/save?room=CODE. Returns HTTP status (200 = decoded save, 404 = not uploaded/empty room, 0 = connection error).
 inline int FetchHostSaveHttp(const std::wstring& raw_server, const std::wstring& room, const std::wstring& password,
                              std::string* out_relative, std::string* out_data, std::string* out_error_body = nullptr,
@@ -346,13 +363,15 @@ inline int FetchHostSaveHttp(const std::wstring& raw_server, const std::wstring&
 
     WinHttpSetTimeouts(session, 8000, timeout_ms, timeout_ms, timeout_ms);
     HINTERNET connect = WinHttpConnect(session, server.c_str(), port, 0);
-    std::wstring code;
-    for (wchar_t c : room) if (iswalnum(c)) code += static_cast<wchar_t>(towupper(c));
+    const std::wstring code = WideUtf8(PercentEncode(NarrowUtf8(room))); // the server trims and upper-cases it
     HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", (L"/save?room=" + code).c_str(), nullptr, WINHTTP_NO_REFERER,
                                                      WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0)
                                 : nullptr;
     int status = 0;
-    const std::wstring header = L"x-room-pass: " + password;
+    // HTTP headers only carry ASCII safely: a password with accents goes percent-encoded in a header of its own.
+    const bool ascii = std::all_of(password.begin(), password.end(), [](wchar_t c) { return c >= 32 && c < 127; });
+    const std::wstring header = ascii ? L"x-room-pass: " + password
+                                      : L"x-room-pass-utf8: " + WideUtf8(PercentEncode(NarrowUtf8(password)));
     if (request && WinHttpSendRequest(request, password.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : header.c_str(),
                                       password.empty() ? 0 : static_cast<DWORD>(-1L), nullptr, 0, 0, 0) &&
         WinHttpReceiveResponse(request, nullptr)) {

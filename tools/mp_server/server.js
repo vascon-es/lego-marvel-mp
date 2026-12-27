@@ -21,9 +21,11 @@ const MAX_PLAYERS = 16;
 const PROTOCOLS = new Set([3]); // 3 = LEGO Marvel Super Heroes PC protocol
 const MAX_SOCKETS_PER_IP = 32;     // a whole LAN behind the same IP fits
 const JOINS_PER_MINUTE = 20;       // join attempts per IP
+const SAVES_PER_MINUTE = 60;       // GET /save per IP (each launcher asks up to 9 times while the host is still uploading)
+const MAX_MESSAGE = 128 * 1024;    // a message in several frames
 const FAILS_TO_BLOCK = 8;          // errors (password, locked, kicked) in 10 min -> IP blocked for 10 min
 const rooms = new Map(); // room -> { next, clients: Map(id -> client), owner, locked, pass, banned: Set(ip) }
-const ips = new Map();   // ip -> { sockets, joins: [times], fails: [times], blockedUntil }
+const ips = new Map();   // ip -> { sockets, joins: [times], saves: [times], fails: [times], blockedUntil }
 
 function frame(text) {
   const data = Buffer.from(text, 'utf8');
@@ -52,7 +54,7 @@ function clean(s, n) { return String(s || '').replace(/[|\r\n]/g, ' ').slice(0, 
 
 function ipInfo(ip) {
   let info = ips.get(ip);
-  if (!info) { info = { sockets: 0, joins: [], fails: [], blockedUntil: 0 }; ips.set(ip, info); }
+  if (!info) { info = { sockets: 0, joins: [], saves: [], fails: [], blockedUntil: 0 }; ips.set(ip, info); }
   return info;
 }
 
@@ -85,7 +87,7 @@ function leave(client) {
   if (client.closed) return;
   client.closed = true;
   const info = ips.get(client.ip);
-  if (info && --info.sockets <= 0 && !info.fails.length && !info.joins.length && info.blockedUntil < Date.now()) ips.delete(client.ip);
+  if (info && --info.sockets <= 0 && !info.fails.length && !info.joins.length && !info.saves.length && info.blockedUntil < Date.now()) ips.delete(client.ip);
   const room = client.room && rooms.get(client.room);
   if (room && room.clients.get(client.id) === client) {
     room.clients.delete(client.id);
@@ -198,8 +200,9 @@ function onMessage(client, text) {
 }
 
 function onData(client, chunk) {
+  if (client.closed) return; // refused or left: what still arrives must not put it back in a room
   client.buffer = Buffer.concat([client.buffer, chunk]);
-  for (;;) {
+  while (!client.closed) {
     const b = client.buffer;
     if (b.length < 2) return;
     const opcode = b[0] & 0x0f;
@@ -217,12 +220,20 @@ function onData(client, chunk) {
     client.buffer = b.subarray(offset + length);
     if (opcode === 0x8) { leave(client); return; }
     if (opcode === 0x9) { // ping -> pong
+      if (payload.length > 125) { leave(client); return; } // not a valid control frame
       client.socket.write(Buffer.concat([Buffer.from([0x8a, payload.length]), payload]));
       continue;
     }
     if (opcode === 0x1 || opcode === 0x0) {
       client.parts.push(payload);
-      if (b[0] & 0x80) { onMessage(client, Buffer.concat(client.parts).toString('utf8')); client.parts = []; }
+      client.partsSize += payload.length;
+      if (client.partsSize > MAX_MESSAGE) { leave(client); return; }
+      if (b[0] & 0x80) {
+        const message = Buffer.concat(client.parts).toString('utf8');
+        client.parts = [];
+        client.partsSize = 0;
+        onMessage(client, message);
+      }
     }
     if (opcode === 0xa) client.last = Date.now();
   }
@@ -234,17 +245,29 @@ function clientIp(req) {
   return fwd || req.socket.remoteAddress || '?';
 }
 
+// Room password of GET /save: plain in x-room-pass, or percent-encoded UTF-8 (accents) in x-room-pass-utf8.
+function headerPass(req) {
+  const encoded = req.headers['x-room-pass-utf8'];
+  if (encoded === undefined) return req.headers['x-room-pass'];
+  try { return decodeURIComponent(String(encoded)); } catch (e) { return ''; }
+}
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', 'http://x');
+  let url;
+  try { url = new URL(req.url || '/', 'http://x'); } catch (e) { // e.g. "//": without this the whole server went down
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('endereco invalido');
+    return;
+  }
   if (url.pathname === '/save') { // the host's save for whoever is joining (launcher)
     const info = ipInfo(clientIp(req));
     const answer = (code, body) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(body); };
     if (info.blockedUntil > Date.now()) return answer(429, 'muitas tentativas');
-    info.joins.push(Date.now());
-    if (recent(info.joins, 60000) > JOINS_PER_MINUTE) return answer(429, 'muitas tentativas');
+    info.saves.push(Date.now()); // counted apart: friends in the same house waiting for the save could not join the room
+    if (recent(info.saves, 60000) > SAVES_PER_MINUTE) return answer(429, 'muitas tentativas');
     const room = rooms.get(clean(url.searchParams.get('room'), 32).trim().toUpperCase());
     if (!room) return answer(404, 'sala vazia');
-    const secret = clean(req.headers['x-room-pass'], 64);
+    const secret = clean(headerPass(req), 64);
     if (room.pass && !crypto.timingSafeEqual(room.pass, hashPass(secret))) {
       info.fails.push(Date.now());
       if (recent(info.fails, 10 * 60000) >= FAILS_TO_BLOCK) info.blockedUntil = Date.now() + 10 * 60000;
@@ -271,7 +294,7 @@ server.on('upgrade', (req, socket) => {
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
                'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n');
   socket.setNoDelay(true);
-  const client = { socket, ip, buffer: Buffer.alloc(0), parts: [], room: null, id: 0, name: '', closed: false, last: Date.now() };
+  const client = { socket, ip, buffer: Buffer.alloc(0), parts: [], partsSize: 0, room: null, id: 0, name: '', closed: false, last: Date.now() };
   socket.on('data', (chunk) => onData(client, chunk));
   socket.on('close', () => leave(client));
   socket.on('error', () => leave(client));
@@ -294,8 +317,9 @@ setInterval(() => { // ping (Render's proxy closes idle connections)
   }
   for (const [ip, info] of ips) { // forget idle IPs
     recent(info.joins, 60000);
+    recent(info.saves, 60000);
     recent(info.fails, 10 * 60000);
-    if (!info.sockets && !info.joins.length && !info.fails.length && info.blockedUntil < now) ips.delete(ip);
+    if (!info.sockets && !info.joins.length && !info.saves.length && !info.fails.length && info.blockedUntil < now) ips.delete(ip);
   }
 }, 20000);
 

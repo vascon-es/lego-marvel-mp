@@ -60,7 +60,8 @@ DWORD FindGameProcess() {
     return pid;
 }
 
-bool ModulePresent(DWORD pid, const std::wstring& module_path) {
+// `other_copy`: set when the game has the mod loaded from another folder (two copies would both hook the game).
+bool ModulePresent(DWORD pid, const std::wstring& module_path, bool* other_copy = nullptr) {
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
     if (snapshot == INVALID_HANDLE_VALUE) return false;
     MODULEENTRY32W entry{};
@@ -72,6 +73,7 @@ bool ModulePresent(DWORD pid, const std::wstring& module_path) {
                 found = true;
                 break;
             }
+            if (other_copy && _wcsicmp(entry.szModule, kPluginName) == 0) *other_copy = true;
         } while (Module32NextW(snapshot, &entry));
     }
     CloseHandle(snapshot);
@@ -108,7 +110,12 @@ std::uintptr_t RemoteModuleBase(DWORD pid, const std::wstring& name) {
 }
 
 bool Inject(DWORD pid, const std::wstring& dll_path, std::wstring* error) {
-    if (ModulePresent(pid, dll_path)) return true;
+    bool other_copy = false;
+    if (ModulePresent(pid, dll_path, &other_copy)) return true;
+    if (other_copy) {
+        *error = L"The game already has the mod loaded from another folder. Close the game and click again.";
+        return false;
+    }
     HANDLE process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                                      PROCESS_VM_WRITE | PROCESS_VM_READ,
                                  FALSE, pid);

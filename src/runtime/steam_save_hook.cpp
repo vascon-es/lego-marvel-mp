@@ -74,6 +74,17 @@ bool g_banner = false;         // arrived while the game was running: show "go b
 std::string g_virtual_room;
 std::map<std::string, VirtualFile> g_virtual_files; // full cloud path ("savedgames/slot1/...") -> content
 std::vector<EnumEntry> g_enum_snapshot;
+
+// A host's save that arrives while the game is running waits here until the game looks at its saves again (lists them
+// on the title screen, or opens one). Until then the game is still in the world it had: its autosaves go where that
+// world came from (the player's real save, or the previous host's in memory), never over the save that just arrived.
+// The game never lists the files to write one, but it reads the file back right after writing it.
+bool g_waiting = false;      // the game has not looked at the saves since the host's save was set
+bool g_old_virtual = false;  // while waiting: the world in use is a previous host's (g_old_files), not the real save
+std::map<std::string, VirtualFile> g_old_files;
+std::string g_last_write;    // while waiting: last file written, and when (the read-back still belongs to the old world)
+ULONGLONG g_last_write_at = 0;
+constexpr ULONGLONG kReadBackMs = 2000;
 std::deque<std::string> g_interned_names;
 std::set<std::string> g_interned_lookup;
 
@@ -142,6 +153,31 @@ const char* InternNameLocked(const std::string& name) {
     return inserted.first->c_str();
 }
 
+void StopWaitingLocked() {
+    g_waiting = false;
+    g_old_virtual = false;
+    g_old_files.clear();
+    g_last_write.clear();
+}
+
+// Which files answer a question about a save (read, exists, size, time): a virtual set, or nullptr = the real storage.
+std::map<std::string, VirtualFile>* FilesToReadLocked(const std::string& norm) {
+    if (!g_virtual_active || !IsSavedGamesPath(norm)) return nullptr;
+    if (g_waiting) {
+        if (norm == g_last_write && GetTickCount64() - g_last_write_at < kReadBackMs)
+            return g_old_virtual ? &g_old_files : nullptr;
+        StopWaitingLocked(); // the game is opening a save: from now on it sees the host's
+    }
+    return &g_virtual_files;
+}
+
+// Where a write (or delete) goes: a virtual set, or nullptr = the real storage.
+std::map<std::string, VirtualFile>* FilesToWriteLocked(const std::string& norm) {
+    if (!g_virtual_active || !IsSavedGamesPath(norm)) return nullptr;
+    if (!g_waiting) return &g_virtual_files;
+    return g_old_virtual ? &g_old_files : nullptr;
+}
+
 template <typename Fn>
 Fn RealMethod(void* real, int slot) {
     void** vt = *reinterpret_cast<void***>(real);
@@ -155,9 +191,13 @@ bool __fastcall HookFileWrite(void*, void*, const char* pchFile, const void* pvD
     bool wrote_virtual = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_virtual_active && IsSavedGamesPath(norm)) {
+        if (g_waiting && IsSavedGamesPath(norm)) {
+            g_last_write = norm;
+            g_last_write_at = GetTickCount64();
+        }
+        if (auto* files = FilesToWriteLocked(norm)) {
             if (!pvData || cubData < 0 || cubData > 16 * 1024 * 1024) return false;
-            VirtualFile& vf = g_virtual_files[norm];
+            VirtualFile& vf = (*files)[norm];
             vf.data.assign(static_cast<const char*>(pvData), static_cast<std::size_t>(cubData));
             vf.timestamp = static_cast<std::int64_t>(std::time(nullptr));
             g_enum_snapshot.clear();
@@ -174,6 +214,7 @@ bool __fastcall HookFileWrite(void*, void*, const char* pchFile, const void* pvD
         g_cached_real_rel = norm.substr(sizeof("savedgames/") - 1);
         g_cached_real_data.assign(static_cast<const char*>(pvData), static_cast<std::size_t>(cubData));
         g_cached_real_time = static_cast<std::int64_t>(std::time(nullptr));
+        if (g_waiting && norm == g_last_write) g_last_write_at = GetTickCount64(); // Steam may have taken a while
     }
     return ok;
 }
@@ -186,17 +227,17 @@ std::int32_t __fastcall HookFileRead(void*, void*, const char* pchFile, void* pv
     std::int32_t got = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_virtual_active && IsSavedGamesPath(norm)) {
+        if (auto* files = FilesToReadLocked(norm)) {
             if (!pvData || cubDataToRead <= 0) return 0;
-            const auto it = g_virtual_files.find(norm);
+            const auto it = files->find(norm);
             std::size_t n = 0;
-            if (it != g_virtual_files.end()) {
+            if (it != files->end()) {
                 n = std::min<std::size_t>(static_cast<std::size_t>(cubDataToRead), it->second.data.size());
                 if (n > 0) std::memcpy(pvData, it->second.data.data(), n);
             }
             read_virtual = true;
             got = static_cast<std::int32_t>(n);
-            if (n > 0 && IsSaveDataFile(norm)) {
+            if (n > 0 && IsSaveDataFile(norm) && files == &g_virtual_files) {
                 g_virtual_read = true;
                 g_virtual_in_use = true;
                 g_banner = false;
@@ -218,9 +259,7 @@ bool __fastcall HookFileDelete(void*, void*, const char* pchFile) {
     const std::string norm = NormalizeCloudPath(pchFile);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_virtual_active && IsSavedGamesPath(norm)) {
-            return g_virtual_files.erase(norm) > 0;
-        }
+        if (auto* files = FilesToWriteLocked(norm)) return files->erase(norm) > 0;
     }
     return RealMethod<FileDeleteFn>(real, kIdxFileDelete)(real, pchFile);
 }
@@ -231,9 +270,7 @@ bool __fastcall HookFileExists(void*, void*, const char* pchFile) {
     const std::string norm = NormalizeCloudPath(pchFile);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_virtual_active && IsSavedGamesPath(norm)) {
-            return g_virtual_files.find(norm) != g_virtual_files.end();
-        }
+        if (const auto* files = FilesToReadLocked(norm)) return files->find(norm) != files->end();
     }
     return RealMethod<FileExistsFn>(real, kIdxFileExists)(real, pchFile);
 }
@@ -244,9 +281,9 @@ std::int32_t __fastcall HookGetFileSize(void*, void*, const char* pchFile) {
     const std::string norm = NormalizeCloudPath(pchFile);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_virtual_active && IsSavedGamesPath(norm)) {
-            const auto it = g_virtual_files.find(norm);
-            return it == g_virtual_files.end() ? 0 : static_cast<std::int32_t>(it->second.data.size());
+        if (const auto* files = FilesToReadLocked(norm)) {
+            const auto it = files->find(norm);
+            return it == files->end() ? 0 : static_cast<std::int32_t>(it->second.data.size());
         }
     }
     return RealMethod<GetFileSizeFn>(real, kIdxGetFileSize)(real, pchFile);
@@ -258,9 +295,9 @@ std::int64_t __fastcall HookGetFileTimestamp(void*, void*, const char* pchFile) 
     const std::string norm = NormalizeCloudPath(pchFile);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_virtual_active && IsSavedGamesPath(norm)) {
-            const auto it = g_virtual_files.find(norm);
-            return it == g_virtual_files.end() ? 0 : it->second.timestamp;
+        if (const auto* files = FilesToReadLocked(norm)) {
+            const auto it = files->find(norm);
+            return it == files->end() ? 0 : it->second.timestamp;
         }
     }
     return RealMethod<GetFileTimestampFn>(real, kIdxGetFileTimestamp)(real, pchFile);
@@ -291,6 +328,7 @@ std::int32_t __fastcall HookGetFileCount(void*, void*) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_virtual_active) {
+            StopWaitingLocked(); // the title screen shows the host's save from here on
             RebuildEnumSnapshotLocked(real);
             count = static_cast<std::int32_t>(g_enum_snapshot.size());
             virtual_list = true;
@@ -314,6 +352,7 @@ const char* __fastcall HookGetFileNameAndSize(void*, void*, int iFile, std::int3
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_virtual_active) {
+            StopWaitingLocked();
             if (g_enum_snapshot.empty()) RebuildEnumSnapshotLocked(real);
             if (iFile < 0 || iFile >= static_cast<int>(g_enum_snapshot.size())) {
                 if (pnFileSizeInBytes) *pnFileSizeInBytes = 0;
@@ -451,6 +490,14 @@ void SetVirtualHostSave(const std::string& room, const std::string& relative_pat
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        // Still waiting from the save before this one: the world in use has not changed.
+        if (!g_waiting) {
+            g_old_virtual = g_virtual_active; // the game already saw (or plays on) a host's save: never the real one
+            g_old_files.clear();
+            if (g_old_virtual) g_old_files.swap(g_virtual_files);
+            g_last_write.clear();
+            g_waiting = true;
+        }
         g_virtual_files.clear();
         g_virtual_files[target_path] = VirtualFile{data, now_ts};
         g_enum_snapshot.clear();
@@ -476,6 +523,7 @@ void ClearVirtualHostSave() {
         g_virtual_room.clear();
         g_virtual_files.clear();
         g_enum_snapshot.clear();
+        StopWaitingLocked();
     }
     if (was_active) {
         ResetLogOnce();

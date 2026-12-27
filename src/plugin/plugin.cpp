@@ -278,14 +278,18 @@ DWORD WorkerImpl() {
             : "Conectado sem hook XInput; esta build não expôs as importações esperadas.");
 
     ULONGLONG next_status = 0, next_ini_check = 0;
-    std::string cur_room = room, cur_name = name, cur_password = password;
+    // Current room, and what marvel_mp.ini said the last time it was read: the ini only counts when it changes (it may
+    // give a value back trimmed, or refuse the F1 menu's change in a read-only folder).
+    std::string cur_room = room, ini_room = room, ini_name = name, ini_password = password;
+    std::string host_room = joining ? std::string() : room; // the room this player created
+    const auto same_room = [](const std::string& a, const std::string& b) { return _stricmp(a.c_str(), b.c_str()) == 0; };
     while (g_running.load()) {
-        bool apply = false;
+        bool apply = false, from_menu = false;
         std::string new_room, new_name, new_password;
         {
             std::lock_guard<std::mutex> lock(g_apply_mutex);
             if (g_apply_pending) {
-                apply = true;
+                apply = from_menu = true;
                 Log("Menu F1 pediu para trocar de sala (" + g_apply_room + ").");
                 g_apply_pending = false;
                 new_room = g_apply_room;
@@ -301,22 +305,29 @@ DWORD WorkerImpl() {
             const std::string r = Utf8(ReadSetting(ini.c_str(), L"Room", L"MARVEL"));
             const std::string n = Utf8(ReadSetting(ini.c_str(), L"Name", username, 128));
             const std::string pw = Utf8(ReadSetting(ini.c_str(), L"Password", L"", 256));
-            if (!r.empty() && (r != cur_room || n != cur_name || pw != cur_password)) {
+            if (!r.empty() && (r != ini_room || n != ini_name || pw != ini_password)) {
                 apply = true;
-                Log(std::string("marvel_mp.ini mudou (") + (r != cur_room ? "sala " + cur_room + " -> " + r + "; " : "") +
-                    (n != cur_name ? "nick " + cur_name + " -> " + n + "; " : "") + (pw != cur_password ? "senha" : "") + ").");
+                Log(std::string("marvel_mp.ini mudou (") + (r != ini_room ? "sala " + ini_room + " -> " + r + "; " : "") +
+                    (n != ini_name ? "nick " + ini_name + " -> " + n + "; " : "") + (pw != ini_password ? "senha" : "") + ").");
+                if (_wcsicmp(ReadSetting(ini.c_str(), L"Role", L"join", 32).c_str(), L"host") == 0) host_room = r;
                 new_room = r;
                 new_name = n;
                 new_password = pw;
             }
         }
         if (apply) {
+            // The F1 menu joins a room: only the one this player created is still theirs. Without this, a host who went to
+            // a friend's room kept Role=host and never got the friend's save.
+            if (from_menu && !same_room(new_room, cur_room)) {
+                WritePrivateProfileStringW(L"Multiplayer", L"Role", same_room(new_room, host_room) ? L"host" : L"join", ini.c_str());
+            }
             cur_room = new_room;
-            cur_name = new_name;
-            cur_password = new_password;
             WritePrivateProfileStringW(L"Multiplayer", L"Room", Wide8(new_room).c_str(), ini.c_str());
             WritePrivateProfileStringW(L"Multiplayer", L"Name", Wide8(new_name).c_str(), ini.c_str());
             WritePrivateProfileStringW(L"Multiplayer", L"Password", Wide8(new_password).c_str(), ini.c_str());
+            ini_room = Utf8(ReadSetting(ini.c_str(), L"Room", L"MARVEL"));
+            ini_name = Utf8(ReadSetting(ini.c_str(), L"Name", username, 128));
+            ini_password = Utf8(ReadSetting(ini.c_str(), L"Password", L"", 256));
             Log("Trocando para a sala " + new_room + " como " + new_name + ".");
             // The launcher may have changed Role/UseHostSave together with the room: read them again and put the
             // right save in place before connecting.

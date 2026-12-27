@@ -74,7 +74,7 @@ void StartHostSaveFetch();
 std::atomic<bool> g_in_session{false}; // connected (Stop waits for the "q" to go out)
 std::atomic<bool> g_end_session{false}; // the server refused: stop (Render's proxy does not forward the close)
 std::atomic<bool> g_stop{false};
-bool g_started = false; // the thread is detached: there is no join at process exit
+std::atomic<bool> g_started{false}; // the thread is detached: there is no join at process exit
 Url g_url;
 std::string g_room, g_name;
 const auto g_epoch = std::chrono::steady_clock::now();
@@ -123,12 +123,19 @@ std::map<int, PingResult> g_pings;        // g_mutex
 std::map<int, std::pair<std::string, double>> g_left; // who left: name, when (g_mutex)
 unsigned g_ping_seq = 0;
 
-std::string CleanChat(std::string t) {
+// Cuts to at most `limit` bytes without leaving half of a UTF-8 character (an accent) at the end.
+void CutUtf8(std::string* s, size_t limit) {
+    if (s->size() <= limit) return;
+    while (limit > 0 && (static_cast<unsigned char>((*s)[limit]) & 0xC0) == 0x80) --limit;
+    s->resize(limit);
+}
+
+std::string CleanChat(std::string t, size_t limit = 120) { // 120 = what the F1 menu lets you type
     std::string out;
     for (char c : t) {
         if (static_cast<unsigned char>(c) >= 32 && c != 127) out += c;
     }
-    if (out.size() > 100) out.resize(100);
+    CutUtf8(&out, limit);
     return out;
 }
 
@@ -192,7 +199,7 @@ std::string Clean(std::string s, size_t limit) { // no '|' or line breaks in the
     for (char& c : s) {
         if (c == '|' || c == '\n' || c == '\r') c = ' ';
     }
-    if (s.size() > limit) s.resize(limit);
+    CutUtf8(&s, limit);
     return s;
 }
 
@@ -395,7 +402,9 @@ void UdpReceiver() {
         FD_ZERO(&set);
         FD_SET(g_udp, &set);
         timeval tv{0, 100000};
-        if (select(0, &set, nullptr, nullptr, &tv) <= 0) continue;
+        const int ready = select(0, &set, nullptr, nullptr, &tv);
+        if (ready == SOCKET_ERROR) std::this_thread::sleep_for(std::chrono::milliseconds(50)); // do not spin
+        if (ready <= 0) continue;
         sockaddr_in from{};
         int from_len = sizeof(from);
         const int n = recvfrom(g_udp, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_len);
@@ -889,7 +898,12 @@ void Session(HINTERNET session) {
         g_links.clear();
         g_commands.clear();
     }
-    if (!g_stop) SetStatus("conexao caiu; tentando de novo");
+    bool refused = false;
+    {
+        std::lock_guard lock(g_mutex);
+        refused = !g_refused.empty();
+    }
+    if (!g_stop && !refused) SetStatus("conexao caiu; tentando de novo"); // refused: keep the reason, there is no retry
 }
 
 std::string UpperRoom(const std::string& room) {
@@ -954,6 +968,7 @@ void Run() {
     }
     if (!session) {
         SetStatus("WinHTTP indisponivel");
+        g_started = false;
         return;
     }
     P2POpen();
@@ -992,9 +1007,12 @@ bool Start(const std::string& url, const std::string& room, const std::string& n
     }
     g_server_url = url;
     ++g_session_gen;
-    g_room = Clean(room, 32);
-    g_name = Clean(name.empty() ? std::string("Jogador") : name, 24);
-    g_password = Clean(password, 64);
+    {
+        std::lock_guard lock(g_mutex); // the F1 menu (render thread) reads these every frame
+        g_room = Clean(room, 32);
+        g_name = Clean(name.empty() ? std::string("Jogador") : name, 24);
+        g_password = Clean(password, 64);
+    }
     g_stop = false;
     g_started = true;
     g_self = 0;
@@ -1072,9 +1090,18 @@ std::string StatusText() {
     return g_status + (g_p2p_on ? " | P2P " + std::to_string(direct) + "/" + std::to_string(others) : " | P2P desligado");
 }
 
-std::string RoomCode() { return g_room; }
-std::string RoomPassword() { return g_password; }
-std::string SelfName() { return g_name; }
+std::string RoomCode() {
+    std::lock_guard lock(g_mutex);
+    return g_room;
+}
+std::string RoomPassword() {
+    std::lock_guard lock(g_mutex);
+    return g_password;
+}
+std::string SelfName() {
+    std::lock_guard lock(g_mutex);
+    return g_name;
+}
 int OwnerId() { return g_owner; }
 bool RoomLocked() { return g_locked; }
 
@@ -1169,7 +1196,7 @@ void SetHostSaveOptions(bool use_host_save, const std::wstring& saves_dir, void 
 
 void LocalNotice(const std::string& text) {
     std::lock_guard lock(g_mutex);
-    AddChat(0, "ROOM", CleanChat(text), false);
+    AddChat(0, "ROOM", CleanChat(text, 240), false);
 }
 
 std::vector<ChatLine> Chat() {

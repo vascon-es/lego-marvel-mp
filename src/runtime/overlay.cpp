@@ -415,7 +415,7 @@ IFont* g_font = nullptr;
 IFont* g_font_big = nullptr;
 IFont* g_font_tag = nullptr;
 IDirect3DStateBlock9* g_block = nullptr;
-bool g_font_failed = false;
+ULONGLONG g_font_retry = 0; // creating the fonts failed: when to try again (0 = never failed)
 ULONGLONG g_last_draw = 0;
 
 void ReleaseAll(bool lost_only) {
@@ -432,18 +432,24 @@ void ReleaseAll(bool lost_only) {
 
 bool MakeFonts(IDirect3DDevice9* device) {
     if (g_font) return true;
-    if (g_font_failed) return false;
+    if (g_font_retry && GetTickCount64() < g_font_retry) return false;
     HMODULE d3dx = GetModuleHandleW(L"d3dx9_43.dll");
     if (!d3dx) d3dx = LoadLibraryW(L"d3dx9_43.dll");
     auto create = d3dx ? reinterpret_cast<CreateFontFn>(GetProcAddress(d3dx, "D3DXCreateFontW")) : nullptr;
-    if (!create) { g_font_failed = true; return false; }
+    if (!create) { g_font_retry = GetTickCount64() + 5000; return false; }
     create(device, 20, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI", &g_font);
     create(device, 28, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI", &g_font_big);
     create(device, 22, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI", &g_font_tag);
-    if (!g_font || !g_font_big || !g_font_tag) { g_font_failed = true; return false; }
+    if (!g_font || !g_font_big || !g_font_tag) { // e.g. the device was lost at that moment: try again later
+        for (IFont** f : {&g_font, &g_font_big, &g_font_tag}) {
+            if (*f) { (*f)->Release(); *f = nullptr; }
+        }
+        g_font_retry = GetTickCount64() + 5000;
+        return false;
+    }
     return true;
 }
 

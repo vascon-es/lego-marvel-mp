@@ -1022,7 +1022,7 @@ void UpdateGhosts() {
             ghost.hidden = false;
             ghost.last_teleport = 0;
             ghost.last_angle = -1;
-            ghost.last_action_seq = 0;
+            ghost.last_action_seq = target.action_seq; // when it appears, do not replay the friend's old action
             ghost.action_until = 0;
             found = g_ghosts.emplace(peer, ghost).first;
         } else if (now >= g_next_create &&
@@ -1034,12 +1034,12 @@ void UpdateGhosts() {
             found->second.retry_at = now + 1500;
             g_next_create = now + 500;
             // A hidden ghost of that character is waiting in the reserve: bring it back instead of making another.
-            auto reuse = g_pool.end();
-            for (auto it = g_pool.begin(); it != g_pool.end();) {
-                if (!GhostAlive(*it, player_vtable) || !InActiveList(it->object)) { it = g_pool.erase(it); continue; }
-                if (reuse == g_pool.end() && it->shown == target.character) reuse = it;
-                ++it;
-            }
+            // Drop the dead ones first: erasing from the vector while keeping an iterator to it left "reuse" dangling.
+            g_pool.erase(std::remove_if(g_pool.begin(), g_pool.end(), [&](const Ghost& g) {
+                return !GhostAlive(g, player_vtable) || !InActiveList(g.object);
+            }), g_pool.end());
+            const auto reuse = std::find_if(g_pool.begin(), g_pool.end(),
+                                            [&](const Ghost& g) { return g.shown == target.character; });
             std::string shown;
             std::uintptr_t created = 0;
             if (reuse != g_pool.end()) {
@@ -1057,6 +1057,7 @@ void UpdateGhosts() {
                 replacement.shown = shown;
                 replacement.wanted = target.character;
                 replacement.retry_at = now + 1500;
+                replacement.last_action_seq = target.action_seq;
                 found->second = replacement;
             } else if (created) {
                 Ghost extra; // same character as before: keep the new one hidden
@@ -1078,10 +1079,9 @@ void UpdateGhosts() {
         // Actions (attack, jump, special...): replay on the ghost when the friend's state changes.
         // Actions (attack, special...): replay on the ghost each new action of the friend (sequence number).
         if (g_sync_actions && target.action_seq != 0 && target.action_seq != ghost.last_action_seq) {
-            const bool first = ghost.last_action_seq == 0; // when it appears, do not replay the old action
             ghost.last_action_seq = target.action_seq;
             const bool same_character = ghost.shown == target.character;
-            if (!first && !IsMovementState(target.action) && target.action != DeathStateType() &&
+            if (!IsMovementState(target.action) && target.action != DeathStateType() &&
                 (same_character || target.action_block)) {
                 bool ok = false;
                 if (target.action_block) {
@@ -1498,6 +1498,14 @@ bool CallKill(std::uintptr_t character) {
     }
 }
 
+// How far from P1 a defeated enemy still counts as ours, and how far from the friend's spot the same enemy is searched
+// here (the enemies are not synchronized: each game's stand in other places; the closest one falls). Position units.
+// Story missions: the local team (AI partner, the other heroes) fights across the whole arena and the waves only
+// open when every henchman is down, so count deaths farther away there.
+float EnemyRange(const std::string& level) {
+    return (level.find("Story") != std::string::npos ? 70.0f : 25.0f) / kVelocityPerUnit; // metres -> units
+}
+
 // Name without the instance number ("Goon_Sandman_1" -> "Goon_Sandman").
 std::string BaseName(std::string name) {
     std::size_t end = name.size();
@@ -1545,9 +1553,7 @@ void UpdateEnemies() {
     if (now < g_next_enemy_scan) return;
     g_next_enemy_scan = now + 100;
     const std::string level = LevelKey();
-    // Story missions: the local team (AI partner, the other heroes) fights across the whole arena and the waves only
-    // open when every henchman is down, so count deaths farther away there.
-    const bool story = level.find("Story") != std::string::npos;
+    const float range = EnemyRange(level);
     Vec3 me{};
     if (level.empty() || !g_local_player || !ReadVec(g_local_player + g_options.position_offset, &me)) return;
     for (auto& [object, info] : g_enemies) info.seen = false;
@@ -1566,9 +1572,9 @@ void UpdateEnemies() {
             if (remote != g_remote_killed.end()) {
                 g_remote_killed.erase(remote);
             } else if (!info.name.empty() && ReadVec(character + g_options.position_offset, &pos) &&
-                       std::hypot(pos.x - me.x, pos.z - me.z) < (story ? 70.0f : 25.0f) && g_enemy_events.size() < 64) {
+                       std::hypot(pos.x - me.x, pos.z - me.z) < range && g_enemy_events.size() < 64) {
                 char text[160];
-                std::snprintf(text, sizeof(text), "en|%s|%s|%.2f|%.2f|%.2f", level.c_str(), info.name.c_str(), pos.x, pos.y, pos.z);
+                std::snprintf(text, sizeof(text), "en|%s|%s|%.4f|%.4f|%.4f", level.c_str(), info.name.c_str(), pos.x, pos.y, pos.z);
                 g_enemy_events.push_back(text);
                 ++g_kills_sent;
             }
@@ -1583,7 +1589,7 @@ void UpdateEnemies() {
 void ApplyRemoteKill(const std::string& level, const std::string& name, Vec3 where) {
     if (!g_world_ready || level != LevelKey()) return;
     std::uintptr_t best = 0;
-    float best_distance = 6.0f; // only knocks down an enemy near where the friend knocked down theirs
+    float best_distance = EnemyRange(level); // only knocks down an enemy near where the friend knocked down theirs
     ForEachEnemy([&](std::uintptr_t character) {
         if (EnemyDead(character) || BaseName(CharacterName(character)) != name) return;
         Vec3 pos{};
@@ -2013,9 +2019,16 @@ bool CutscenePlaying(std::uintptr_t* id) {
 // so everybody gets into the arena at the same time. Game thread only.
 std::vector<std::string> g_cutscene_events; // our "cs|" for the network (moved to g_outgoing_events by ExchangeEvents)
 ULONGLONG g_remote_skip_until = 0;          // the owner skipped: skip a cutscene playing (or starting) until then
+std::string g_remote_skip_level;            // ... only if it started in this level
+std::string g_cutscene_level;               // level where the last cutscene here started
+ULONGLONG g_cutscene_ended_at = 0;          // when it ended (0 = still playing, or none yet)
 
-void ApplyRemoteCutsceneSkip() {
-    g_remote_skip_until = GetTickCount64() + 10000;
+void ApplyRemoteCutsceneSkip(const std::string& level) {
+    const ULONGLONG now = GetTickCount64();
+    // We got past that cutscene before the owner did: nothing to skip (and the next one must not be skipped for it).
+    if (g_cutscene_ended_at && now - g_cutscene_ended_at < 10000 && g_cutscene_level == level) return;
+    g_remote_skip_until = now + 10000;
+    g_remote_skip_level = level;
     if (g_log) g_log("O dono da sala passou da cutscene: pulando aqui tambem.");
 }
 
@@ -2044,7 +2057,11 @@ void UpdateCutsceneSkip() {
         if (seen && g_log) g_log("Cutscene terminou (" + std::to_string(presses) + " toque(s) de pular).");
         const int self = runtime::mp_net::SelfId();
         if (seen && self && self == runtime::mp_net::OwnerId() && g_cutscene_events.size() < 8) {
-            g_cutscene_events.push_back("cs|" + LevelKey()); // the owner is past it: the others skip theirs
+            g_cutscene_events.push_back("cs|" + g_cutscene_level); // the owner is past it: the others skip theirs
+        }
+        if (seen) {
+            g_cutscene_ended_at = now;
+            g_remote_skip_until = 0; // the owner's skip was for this one, not for the next
         }
         seen = 0;
         return;
@@ -2055,10 +2072,12 @@ void UpdateCutsceneSkip() {
         seen = id;
         seen_at = now;
         presses = 0;
+        g_cutscene_level = LevelKey();
+        g_cutscene_ended_at = 0;
         if (g_log) g_log("Cutscene começou (" + Hex(id) + ")" + (g_skip_cutscenes ? "; pulando." : "."));
         return;
     }
-    const bool skip = g_skip_cutscenes || now < g_remote_skip_until;
+    const bool skip = g_skip_cutscenes || (now < g_remote_skip_until && g_cutscene_level == g_remote_skip_level);
     if (!skip || presses >= 8 || now - seen_at < 800 || now - last_press < 500) return;
     // Every cutscene can be skipped: the game checks allowcutskip (manager+0xD0) before the cutscene's own flag.
     std::uint32_t manager = 0;
@@ -2175,7 +2194,7 @@ void ExchangeEvents() {
         }
         // "cs|<level>": the room owner got past a cutscene.
         if (payload.rfind("cs|", 0) == 0) {
-            ApplyRemoteCutsceneSkip();
+            ApplyRemoteCutsceneSkip(payload.substr(3));
             continue;
         }
         // "bu|<level>|<name>|<n>": another player broke this object.
@@ -2356,8 +2375,10 @@ multiplayer::GameAdapter MakeAdapter() {
         events.swap(g_outgoing_events);
         return events;
     };
-    adapter.apply_remote_event = [](int, const std::string& payload) {
-        if (payload.rfind("en|", 0) != 0 && payload.rfind("bu|", 0) != 0) return;
+    adapter.apply_remote_event = [](int peer, const std::string& payload) {
+        // Skipping the cutscene ("cs|") only follows the room owner.
+        const bool from_owner = payload.rfind("cs|", 0) == 0 && peer != 0 && peer == mp_net::OwnerId();
+        if (payload.rfind("en|", 0) != 0 && payload.rfind("bu|", 0) != 0 && !from_owner) return;
         std::lock_guard<std::mutex> lock(g_sync_mutex);
         if (g_incoming_events.size() < 256) g_incoming_events.push_back(payload); // applied by the game thread
     };

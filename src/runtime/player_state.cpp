@@ -68,7 +68,7 @@ std::string EncodeState(const PlayerState& state) {
     const std::string character = Clean(state.character, 48);
     const std::string level = Clean(state.level, 96);
     char packet[512] = {};
-    std::snprintf(packet, sizeof(packet), "%s|%s|%.3f|%.3f|%.3f|%d|%.3f|%.3f|%.3f|%.3f|%x|%d|%d|%s|%u|%u|%d|%d|%d|%d|%x",
+    std::snprintf(packet, sizeof(packet), "%s|%s|%.4f|%.4f|%.4f|%d|%.3f|%.3f|%.3f|%.3f|%x|%d|%d|%s|%u|%u|%d|%d|%d|%d|%x",
                   area.c_str(), character.c_str(), state.x, state.y, state.z,
                   std::clamp(state.movement_mode, 0, 15), state.move_x, state.move_z,
                   state.facing_x, state.facing_z, state.buttons, state.in_world ? 1 : 0,
